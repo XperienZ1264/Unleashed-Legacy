@@ -4,7 +4,7 @@
 
 An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windows 10 and 11.
 
-> **Made with AI.** This port was made with artificial intelligence: the code, the documentation and this page were written by AI (Claude, by Anthropic), directed and tested by a person. It may have mistakes a person would not make. If you find one, please open an issue.
+> **Made with AI.** This port was made with artificial intelligence: the code, the documentation and this page were written by AI (Claude, by Anthropic), directed and tested by a person.
 
 > **The game is not included.** You need an image of your own Wii disc (USA, `RSVE8P`, revision 0). The installer translates and compiles the game on your computer. No game files are in this repository or in its downloads.
 
@@ -21,6 +21,19 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 2. Open `UnleashedLegacy.exe` and choose your disc image.
 
 It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free while installing. Windows may warn that the program is not signed. If Microsoft Visual C++ is missing, the installer downloads it from Microsoft.
+
+## Found a bug?
+
+You may run into errors. If you do, documenting them would be greatly appreciated, so they can be fixed later: [open an issue](../../issues/new) with a photo, a video or a description of what went wrong.
+
+It helps to say:
+
+- Where it happened: the stage, boss or menu.
+- What you were doing, and whether it happens every time.
+- Whether the save is *Original* or *Modern*, and at how many fps you play.
+- Your graphics card, and the newest file in the `logs` folder of the installed game.
+
+Please do not attach files from the game or its disc.
 
 ## Known limits
 
