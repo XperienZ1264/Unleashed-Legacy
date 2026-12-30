@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.png" alt="Unleashed Legacy" width="700"></p>
+
 # Unleashed Legacy
 
 An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windows 10 and 11.
