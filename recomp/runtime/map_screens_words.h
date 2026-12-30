@@ -1,0 +1,56 @@
+// The words of the port's own screens over the world map (map_screens.c), in the order of
+// WORDS_JAPANESE and on (options_words.h).
+#pragma once
+
+typedef enum {
+  MAP_REGIONS, MAP_STAGES, MAP_DETAIL, MAP_SUMMARY, MAP_ALL, MAP_ACTS, MAP_MISSIONS, MAP_MISSION, MAP_BOSS, MAP_ACT, MAP_RANK, MAP_RECORD, MAP_NO_RECORD, MAP_MEDALS, MAP_WITH_SONIC, MAP_WITH_WEREHOG,
+  MAP_CLEARED, MAP_NOT_CLEARED, MAP_LOCKED, MAP_ACTS_CLEARED, MAP_MISSIONS_CLEARED, MAP_S_RANKS, MAP_SUNS, MAP_MOONS, MAP_SEE, MAP_BACK, MAP_WORLD, MAP_STATE, MAP_EXTRAS, MAP_UNLOCKED,
+  MAP_ART, MAP_MUSIC, MAP_VIDEOS, MAP_DOCUMENTS, MAP_ABOUT_ART, MAP_ABOUT_MUSIC, MAP_ABOUT_VIDEOS, MAP_ABOUT_DOCUMENTS, MAP_START, MAP_NOT_NOW, MAP_WARNING, MAP_TO_TITLE, MAP_YES, MAP_NO, MAP_WORDS
+} MapWord;
+
+static const char *const map_words[MAP_WORDS][6] = {
+  [MAP_REGIONS] = {"エリア", "REGIONS", "RÉGIONS", "REGIONEN", "REGIONI", "REGIONES"},
+  [MAP_STAGES] = {"ステージ", "STAGES", "ÉTAPES", "LEVELS", "LIVELLI", "FASES"},
+  [MAP_DETAIL] = {"ステージ情報", "STAGE DETAILS", "DÉTAILS", "DETAILS", "DETTAGLI", "DETALLE DE FASE"},
+  [MAP_SUMMARY] = {"エリア情報", "SUMMARY", "RÉSUMÉ", "ÜBERSICHT", "RIEPILOGO", "RESUMEN"},
+  [MAP_ALL] = {"すべて", "ALL", "TOUT", "ALLE", "TUTTI", "TODAS"},
+  [MAP_ACTS] = {"アクト", "ACTS", "ACTES", "AKTE", "ATTI", "ACTOS"},
+  [MAP_MISSIONS] = {"ミッション", "MISSIONS", "MISSIONS", "MISSIONEN", "MISSIONI", "MISIONES"},
+  [MAP_MISSION] = {"ミッション", "MISSION", "MISSION", "MISSION", "MISSIONE", "MISIÓN"},
+  [MAP_BOSS] = {"ボス", "BOSS", "BOSS", "BOSS", "BOSS", "JEFE"},
+  [MAP_ACT] = {"アクト", "ACT", "ACTE", "AKT", "ATTO", "ACTO"},
+  [MAP_RANK] = {"ランク", "RANK", "RANG", "RANG", "GRADO", "RANGO"},
+  [MAP_RECORD] = {"ベストタイム", "BEST TIME", "RECORD", "BESTZEIT", "RECORD", "RÉCORD"},
+  [MAP_NO_RECORD] = {"記録なし", "No record", "Aucun record", "Kein Rekord", "Nessun record", "Sin récord"},
+  [MAP_MEDALS] = {"手に入れたメダル", "MEDALS FOUND", "MÉDAILLES OBTENUES", "GEFUNDENE MEDAILLEN", "MEDAGLIE OTTENUTE", "MEDALLAS OBTENIDAS"},
+  [MAP_WITH_SONIC] = {"昼・ソニック", "Day - Sonic", "Jour - Sonic", "Tag - Sonic", "Giorno - Sonic", "Día - Sonic"},
+  [MAP_WITH_WEREHOG] = {"夜・ウェアホッグ", "Night - Werehog", "Nuit - Hérisson-garou", "Nacht - Werehog", "Notte - Werehog", "Noche - Werehog"},
+  [MAP_CLEARED] = {"クリア済み", "Cleared", "Terminée", "Geschafft", "Completato", "Completada"},
+  [MAP_NOT_CLEARED] = {"未クリア", "Not cleared yet", "Pas encore terminée", "Noch nicht geschafft", "Da completare", "Sin completar"},
+  [MAP_LOCKED] = {"？？？", "? ? ?", "? ? ?", "? ? ?", "? ? ?", "? ? ?"},
+  [MAP_ACTS_CLEARED] = {"アクトとボス", "Acts and bosses", "Actes et boss", "Akte und Bosse", "Atti e boss", "Actos y jefes"},
+  [MAP_MISSIONS_CLEARED] = {"ミッション", "Missions", "Missions", "Missionen", "Missioni", "Misiones"},
+  [MAP_S_RANKS] = {"Sランク", "S ranks", "Rangs S", "S-Ränge", "Gradi S", "Rangos S"},
+  [MAP_SUNS] = {"太陽のメダル", "Sun Medals", "Médailles Soleil", "Sonnenmedaillen", "Medaglie Sole", "Medallas solares"},
+  [MAP_MOONS] = {"月のメダル", "Moon Medals", "Médailles Lune", "Mondmedaillen", "Medaglie Luna", "Medallas lunares"},
+  [MAP_SEE] = {"ステージを見る", "See its stages", "Voir les étapes", "Levels ansehen", "Vedi i livelli", "Ver sus fases"},
+  [MAP_BACK] = {"エリアにもどる", "Back to regions", "Retour aux régions", "Zurück zu den Regionen", "Torna alle regioni", "Volver a regiones"},
+  [MAP_WORLD] = {"ワールドマップ", "WORLD MAP", "CARTE DU MONDE", "WELTKARTE", "MAPPA DEL MONDO", "MAPA DEL MUNDO"},
+  [MAP_STATE] = {"メダルリスト", "OVERALL STATUS", "STATUT GÉNÉRAL", "GESAMTSTATUS", "STATO GENERALE", "ESTADO GENERAL"},
+  [MAP_EXTRAS] = {"エクストラ", "EXTRAS", "EXTRAS", "EXTRAS", "EXTRA", "EXTRAS"},
+  [MAP_UNLOCKED] = {"入手済み", "Unlocked", "Débloqués", "Freigeschaltet", "Sbloccati", "Desbloqueado"},
+  [MAP_ART] = {"イラスト", "ART", "DESSINS", "ILLUSTRATIONEN", "ILLUSTRAZIONI", "ARTE"},
+  [MAP_MUSIC] = {"サウンド", "MUSIC", "MUSIQUE", "MUSIK", "MUSICA", "MÚSICA"},
+  [MAP_VIDEOS] = {"ムービー", "VIDEOS", "VIDÉOS", "VIDEOS", "VIDEO", "VÍDEOS"},
+  [MAP_DOCUMENTS] = {"シークレットファイル", "SECRET DOCUMENTS", "DOCUMENTS SECRETS", "GEHEIMAKTEN", "DOCUMENTI SEGRETI", "DOCUMENTOS SECRETOS"},
+  [MAP_ABOUT_ART] = {"見つけたイラストを見る", "Look at the illustrations you have found", "Regardez les dessins que vous avez trouvés", "Sieh dir die gefundenen Illustrationen an", "Guarda le illustrazioni che hai trovato", "Mira las ilustraciones que encontraste"},
+  [MAP_ABOUT_MUSIC] = {"見つけた曲を聴く", "Listen to the music you have found", "Écoutez les musiques que vous avez trouvées", "Hör dir die gefundene Musik an", "Ascolta la musica che hai trovato", "Escucha la música que encontraste"},
+  [MAP_ABOUT_VIDEOS] = {"見つけたムービーを見る", "Watch the videos you have found", "Regardez les vidéos que vous avez trouvées", "Sieh dir die gefundenen Videos an", "Guarda i video che hai trovato", "Vuelve a ver los vídeos que encontraste"},
+  [MAP_ABOUT_DOCUMENTS] = {"見つけたファイルを読む", "Read the secret documents you have found", "Lisez les documents secrets que vous avez trouvés", "Lies die gefundenen Geheimakten", "Leggi i documenti segreti che hai trovato", "Lee los documentos secretos que encontraste"},
+  [MAP_START] = {"スタート", "Start", "Commencer", "Starten", "Inizia", "Empezar partida"},
+  [MAP_NOT_NOW] = {"もどる", "Back", "Retour", "Zurück", "Indietro", "Atrás"},
+  [MAP_WARNING] = {"注意", "WARNING", "ATTENTION", "ACHTUNG", "ATTENZIONE", "ATENCIÓN"},
+  [MAP_TO_TITLE] = {"タイトル画面にもどりますか？", "Return to the title screen?", "Revenir à l'écran titre ?", "Zurück zum Titelbildschirm?", "Tornare alla schermata del titolo?", "¿Volver a la pantalla de título?"},
+  [MAP_YES] = {"はい", "Yes", "Oui", "Ja", "Sì", "Sí"},
+  [MAP_NO] = {"いいえ", "No", "Non", "Nein", "No", "No"},
+};

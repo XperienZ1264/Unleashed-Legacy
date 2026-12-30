@@ -1,0 +1,37 @@
+UNLEASHED LEGACY 1.3.0
+Port de PC no oficial de la versión de Wii de Sonic Unleashed
+
+INSTALAR
+1. Extrae todo el ZIP en una carpeta.
+2. Abre UnleashedLegacy.exe.
+3. Elige el idioma, agrega tu imagen de disco de Wii y elige dónde instalarlo.
+
+Hace falta una imagen de disco sacada de tu propia copia de Sonic Unleashed para Wii, versión de
+Estados Unidos (RSVE8P, revisión 0), en ISO, RVZ, WBFS, WIA, GCZ o CISO. Nada más: el instalador
+trae todo lo que usa y no descarga nada.
+
+Este paquete no incluye el juego ni ninguna parte de él. El instalador lee tu disco, traduce su
+código y lo compila en tu computadora. Lo que resulta (la carpeta instalada) contiene el juego:
+es para tu uso y no se puede compartir.
+
+REQUISITOS
+Windows 10 u 11 de 64 bits. Procesador con SSE4.2 (desde 2009, aproximadamente); los que
+tienen AVX2 (Intel de 2013 o AMD de 2017 en adelante) reciben su propia versión.
+Tarjeta gráfica con Vulkan y su controlador al día. 8 GB de memoria. 6,3 GB libres al instalar;
+unos 4 GB después. Microsoft Visual C++ (x64) al día. Si falta, el instalador lo descarga de Microsoft y lo abre:
+https://aka.ms/vc14/vc_redist.x64.exe
+Si el instalador no puede leer el disco, dice por qué y lo anota en disc-error.txt, a su lado.
+
+JUGAR
+Al abrir UnleashedLegacy.exe en la carpeta instalada, el juego empieza directamente. Las opciones
+están dentro del juego. Funciona con mandos de Xbox, PlayStation y Nintendo, y con teclado y mouse.
+Tus partidas están en "saves". Para volver a abrir el instalador:
+UnleashedLegacy.exe --install
+
+LICENCIA
+Software libre, GNU GPL versión 3 o posterior (LICENSE.txt). Su código fuente se publica junto con
+esta descarga. Se basa en Wii Recomp, de Zontex, y usa código de Dolphin: ver CREDITS.md. Las
+licencias de los programas incluidos están en la carpeta "licenses".
+
+Este proyecto no tiene relación con SEGA ni con Nintendo, ni cuenta con su aprobación. Sonic y
+Sonic Unleashed son marcas de SEGA; Wii es una marca de Nintendo.
