@@ -4,7 +4,7 @@
 
 An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windows 10 and 11.
 
-> **Made with AI.** This port was made with artificial intelligence: the code, the documentation and this page were written by AI (Claude, by Anthropic), directed and tested by a person.
+> **Made with AI.** This port was made with artificial intelligence: the code, the documentation and this page were written by AI (Claude, by Anthropic). [XperienZ1264](https://github.com/XperienZ1264) had the idea, directs the port, decides what goes in it and tests it.
 
 > **The game is not included.** You need an image of your own Wii disc (USA, `RSVE8P`, revision 0). The installer translates and compiles the game on your computer. No game files are in this repository or in its downloads.
 
