@@ -17,7 +17,7 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 
 ## Install
 
-1. Download `UnleashedLegacy-1.3.0-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
+1. Download `UnleashedLegacy-1.3.1-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
 2. Open `UnleashedLegacy.exe` and choose your disc image.
 
 It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free while installing. Windows may warn that the program is not signed. If Microsoft Visual C++ is missing, the installer downloads it from Microsoft.
@@ -38,7 +38,7 @@ Please do not attach files from the game or its disc.
 ## Known limits
 
 - Only the USA disc, revision 0.
-- Version 1.3.0 has been tried on one computer. Processors without AVX2 have their own build, which has had little testing.
+- Version 1.3.1 has been tried on one computer, with an NVIDIA card. AMD cards are meant to work and have not been tried yet. Processors without AVX2 have their own build, which has had little testing.
 
 ## Source code
 

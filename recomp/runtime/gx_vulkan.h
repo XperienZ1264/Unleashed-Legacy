@@ -120,6 +120,8 @@ void vk_create_shared_image(VkFormat format, VkImageUsageFlags usage, uint32_t w
                             VkImage *image, VkDeviceMemory *memory);
 void vk_create_samples_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, int samples, VkImage *image, VkDeviceMemory *memory);
 VkImageView vk_create_view(VkImage image, VkFormat format, VkImageAspectFlags aspect, uint32_t levels, VkComponentMapping channels);
+// The same for a texture, in memory it shares with others. Its memory may only go to vk_retire.
+void vk_create_texture_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels, VkImage *image, VkDeviceMemory *memory);
 void vk_retire(VkImage image, VkImageView view, VkDeviceMemory memory);
 // Space in a ring, or -1 if this frame's share has run out.
 VkDeviceSize vk_ring_take(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment);

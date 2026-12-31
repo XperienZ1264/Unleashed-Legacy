@@ -109,27 +109,49 @@ static int find_queue_family(VkPhysicalDevice device) {
   return found;
 }
 
+// Microsoft's compatibility pack for Windows adds a driver that turns Vulkan into Direct3D 12
+// (Mesa's dzn). It lists the same card a second time, as a real one too, but lacks parts of
+// Vulkan games' pipelines need: on a GTX 1650 the first stage ended with "creating a pipeline
+// failed with -1", where the card's own driver works.
+static int translated_to_direct3d(VkPhysicalDevice device, const VkPhysicalDeviceProperties *properties) {
+  if (!strncmp(properties->deviceName, "Microsoft Direct3D12", 20)) return 1;
+  if (properties->apiVersion < VK_API_VERSION_1_1 || !device_has_extension(device, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) return 0;
+  VkPhysicalDeviceDriverProperties driver = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  VkPhysicalDeviceProperties2 all = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
+  vkGetPhysicalDeviceProperties2(device, &all);
+  return driver.driverID == VK_DRIVER_ID_MESA_DOZEN;
+}
+
+// A real graphics card before one built into the processor, any card's own driver before
+// the one through Direct3D, and software last.
+static int device_rank(VkPhysicalDevice device, const VkPhysicalDeviceProperties *properties) {
+  if (properties->deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) return 1;
+  if (translated_to_direct3d(device, properties)) return 2;
+  if (properties->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return 5;
+  return properties->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 4 : 3;
+}
+
 static void choose_physical_device(void) {
   uint32_t count = 0;
   vkEnumeratePhysicalDevices(vk.instance, &count, 0);
   VkPhysicalDevice *devices = calloc(count, sizeof *devices);
   vkEnumeratePhysicalDevices(vk.instance, &count, devices);
   VkPhysicalDeviceProperties chosen_properties;
+  int best = 0;
   for (uint32_t i = 0; i < count; i++) {
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(devices[i], &properties);
-    if (find_queue_family(devices[i]) < 0 || (vk.surface && !device_has_extension(devices[i], VK_KHR_SWAPCHAIN_EXTENSION_NAME))) continue;
-    // Prefer a real graphics card to one built into the processor, and either to software.
-    if (!vk.physical || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ||
-        chosen_properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
-      vk.physical = devices[i];
-      chosen_properties = properties;
-    }
+    int usable = find_queue_family(devices[i]) >= 0 && (!vk.surface || device_has_extension(devices[i], VK_KHR_SWAPCHAIN_EXTENSION_NAME));
+    int rank = usable ? device_rank(devices[i], &properties) : 0;
+    if (count > 1) fprintf(stderr, "vulkan: found %s%s\n", properties.deviceName, usable ? "" : ", which can't show pictures here");
+    // Of two alike, the first: the system lists the one it prefers first.
+    if (rank > best) best = rank, vk.physical = devices[i], chosen_properties = properties;
   }
   free(devices);
   if (!vk.physical) { fprintf(stderr, "stop: no suitable graphics card for Vulkan\n"); exit(10); }
   vk.limits = chosen_properties.limits;
   fprintf(stderr, "vulkan: %s\n", chosen_properties.deviceName);
+  if (best == 2) fprintf(stderr, "vulkan: only Microsoft's Vulkan through Direct3D 12 is here, which may stop in the first stage: install the graphics card's own driver\n");
 }
 
 void vk_create_device(void) {
@@ -243,7 +265,11 @@ void vk_create_device(void) {
 // has them can still be out of room: a discrete card's memory the processor can also
 // reach is a small heap of its own (256 MiB on NVIDIA's), and the rings don't all fit. So
 // each suitable type is tried in turn, the wanted ones first.
+//
+// AMD's cards have kinds of their own that may only be used by a program that asks for
+// them, which this doesn't, so those are left out.
 static VkDeviceMemory allocate(VkMemoryRequirements needs, VkMemoryPropertyFlags wanted, VkMemoryPropertyFlags needed) {
+  const VkMemoryPropertyFlags AMD_ONLY = VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
   VkPhysicalDeviceMemoryProperties memory;
   vkGetPhysicalDeviceMemoryProperties(vk.physical, &memory);
   VkMemoryPropertyFlags tries[2] = {wanted | needed, needed};
@@ -252,7 +278,7 @@ static VkDeviceMemory allocate(VkMemoryRequirements needs, VkMemoryPropertyFlags
   for (int attempt = 0; attempt < 2; attempt++) {
     for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
       if (!(needs.memoryTypeBits & (1u << i)) || (tried & (1u << i))) continue;
-      if ((memory.memoryTypes[i].propertyFlags & tries[attempt]) != tries[attempt]) continue;
+      if ((memory.memoryTypes[i].propertyFlags & tries[attempt]) != tries[attempt] || (memory.memoryTypes[i].propertyFlags & AMD_ONLY)) continue;
       tried |= 1u << i;
       VkMemoryAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size, .memoryTypeIndex = i};
       VkDeviceMemory got;
@@ -272,25 +298,69 @@ static VkDeviceMemory allocate(VkMemoryRequirements needs, VkMemoryPropertyFlags
   return 0;
 }
 
+// Textures share blocks of memory. A driver can allow as few as 4096 pieces of memory in
+// all, and a long game reads more textures than that. Each block is cut in pieces of one
+// size. What stands for a piece is its place in this list, which only this file looks into.
+typedef struct { VkDeviceMemory memory; VkDeviceSize piece; uint32_t types, pieces; uint64_t taken; } Block;
+enum { MOST_BLOCKS = 1024, BLOCK_PIECES = 64, BLOCK_BYTES = 16 << 20, LARGEST_PIECE = 4 << 20, SMALLEST_PIECE = 4096 };
+static Block blocks[MOST_BLOCKS];
+static char piece_names[MOST_BLOCKS * BLOCK_PIECES];
+
+// A piece of a block for `needs`, or -1 when it's to have memory of its own.
+static int take_piece(VkMemoryRequirements needs) {
+  // Four sizes from each power of two to the next, so little is wasted.
+  VkDeviceSize step = SMALLEST_PIECE;
+  while (step * 8 < needs.size) step *= 2;
+  if (step < needs.alignment) step = needs.alignment;
+  const VkDeviceSize piece = (needs.size + step - 1) / step * step;
+  if (piece > LARGEST_PIECE) return -1;
+  int empty = -1;
+  for (int b = 0; b < MOST_BLOCKS; b++) {
+    Block *block = &blocks[b];
+    if (!block->memory) { if (empty < 0) empty = b; continue; }
+    if (block->piece != piece || block->types != needs.memoryTypeBits) continue;
+    for (uint32_t i = 0; i < block->pieces; i++) if (!(block->taken >> i & 1)) { block->taken |= 1ull << i; return b * BLOCK_PIECES + (int)i; }
+  }
+  if (empty < 0) return -1;
+  const uint32_t pieces = BLOCK_BYTES / piece < BLOCK_PIECES ? (uint32_t)(BLOCK_BYTES / piece) : BLOCK_PIECES;
+  VkMemoryRequirements all = {.size = piece * pieces, .alignment = needs.alignment, .memoryTypeBits = needs.memoryTypeBits};
+  blocks[empty] = (Block){allocate(all, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0), piece, needs.memoryTypeBits, pieces, 1};
+  return empty * BLOCK_PIECES;
+}
+
+static void free_memory(VkDeviceMemory memory) {
+  const uintptr_t place = (uintptr_t)memory - (uintptr_t)piece_names;
+  if (place >= sizeof piece_names) { vkFreeMemory(vk.device, memory, 0); return; }
+  Block *block = &blocks[place / BLOCK_PIECES];
+  block->taken &= ~(1ull << place % BLOCK_PIECES);
+  if (block->taken) return;
+  vkFreeMemory(vk.device, block->memory, 0);
+  *block = (Block){0};
+}
+
 void vk_create_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels,
                      VkImage *image, VkDeviceMemory *memory) {
   vk_create_shared_image(format, usage, width, height, levels, 0, image, memory);
 }
 
 static void create_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels, int shared, int samples,
-                         VkImage *image, VkDeviceMemory *memory);
+                         int in_block, VkImage *image, VkDeviceMemory *memory);
+
+void vk_create_texture_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels, VkImage *image, VkDeviceMemory *memory) {
+  create_image(format, usage, width, height, levels, 0, 1, 1, image, memory);
+}
 
 void vk_create_shared_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels, int shared,
                             VkImage *image, VkDeviceMemory *memory) {
-  create_image(format, usage, width, height, levels, shared, 1, image, memory);
+  create_image(format, usage, width, height, levels, shared, 1, 0, image, memory);
 }
 
 void vk_create_samples_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, int samples, VkImage *image, VkDeviceMemory *memory) {
-  create_image(format, usage, width, height, 1, 0, samples, image, memory);
+  create_image(format, usage, width, height, 1, 0, samples, 0, image, memory);
 }
 
 static void create_image(VkFormat format, VkImageUsageFlags usage, uint32_t width, uint32_t height, uint32_t levels, int shared, int samples,
-                         VkImage *image, VkDeviceMemory *memory) {
+                         int in_block, VkImage *image, VkDeviceMemory *memory) {
   uint32_t both[2] = {vk.queue_family, vk.show_family};
   int concurrent = shared && vk.show_family != vk.queue_family;
   VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
@@ -301,6 +371,13 @@ static void create_image(VkFormat format, VkImageUsageFlags usage, uint32_t widt
   vk_check(vkCreateImage(vk.device, &info, 0, image), "creating an image");
   VkMemoryRequirements needs;
   vkGetImageMemoryRequirements(vk.device, *image, &needs);
+  const int piece = in_block ? take_piece(needs) : -1;
+  if (piece >= 0) {
+    const Block *block = &blocks[piece / BLOCK_PIECES];
+    *memory = (VkDeviceMemory)(uintptr_t)(piece_names + piece);
+    vk_check(vkBindImageMemory(vk.device, *image, block->memory, (VkDeviceSize)(piece % BLOCK_PIECES) * block->piece), "binding image memory");
+    return;
+  }
   *memory = allocate(needs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
   vk_check(vkBindImageMemory(vk.device, *image, *memory, 0), "binding image memory");
 }
@@ -536,7 +613,7 @@ void vk_frame_begin(Frame *frame) {
     Retired *old = &frame->retired[i];
     vkDestroyImageView(vk.device, old->view, 0);
     vkDestroyImage(vk.device, old->image, 0);
-    vkFreeMemory(vk.device, old->memory, 0);
+    free_memory(old->memory);
   }
   frame->retired_count = 0;
   for (int i = 0; i < frame->texture_pool_count; i++) vk_check(vkResetDescriptorPool(vk.device, frame->texture_pools[i], 0), "resetting a descriptor pool");

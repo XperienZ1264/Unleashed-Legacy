@@ -9,6 +9,11 @@
 // face out. The list of triangles takes a little more room so, which it has where the other muzzle's was. What is changed is
 // kept beside it, in the model: a model that is loaded again, or a saved state, brings what goes with it.
 //
+// The game goes on drawing the list from where it was for a moment after it is moved, and the chip took what is kept there now
+// for commands: a drawing of 773 points of nothing as a stage began. So the list is moved first, and its old place is used only
+// some frames later. The lists also end in a command that stops the reading, and as the chip reads behind the game, they are
+// changed only once it has read all it was given.
+//
 // Super Sonic can close his eyes: the white of them takes the gold of his skin from a corner of the picture that nothing uses,
 // and the iris goes away. Neither game has eyelids on the Wii.
 //
@@ -16,12 +21,13 @@
 // go down and a little outwards as the camera goes up, over the curve of the eye, and stay as big as they are.
 #include "modern_face.h"
 
+#include "gx.h"
 #include "model_pose.h"
 #include "modern_kick.h"
 #include "own_pose.h"
 #include "pad_ps2.h"
 
-enum { MARK = 0x4d4f5554, MOST_LIST = 2208, MUZZLE = 149, PAIRS = 5, EYE = 17, WHITES = 36, SKINNED = 2, FLOATS = 7 };
+enum { MARK = 0x4d4f5554, MOST_LIST = 2208, LIST_END = 8, MUZZLE = 149, PAIRS = 5, EYE = 17, WHITES = 36, SKINNED = 2, FLOATS = 7 };
 // Beside the list: what it is, the side the mouth is on, how open it is, whether the eyes are closed, and how all of it was.
 enum { AT_MARK = 0, AT_SIDE = 4, AT_OPEN = 8, AT_CLOSED = 12, AT_POINTS = 16, AT_WHITES = AT_POINTS + (MUZZLE + 1) * 6, AT_EYES = AT_WHITES + WHITES * 4, AT_DARK = AT_EYES + 2 * EYE * 6, AT_TEETH = AT_DARK + 4, MOST_TEETH = 64, KEPT = AT_TEETH + MOST_TEETH * 12 };
 enum { DRAWN_MODEL = 244, DRAWN_MATRIX = 128, MODEL_HELD = 456, HELD_BYTES = 64, HELD_DATA = 48, SKIN = 3 };
@@ -32,7 +38,7 @@ static const Kind KINDS[] = {
   {21, 12, 4288, {{467, 484}, {523, 520}, {545, 549}, {574, 572}, {605, 595}}},
   {18, 14, 4256, {{484, 497}, {534, 533}, {556, 555}, {583, 581}, {619, 609}}},
 };
-typedef struct { uint32_t object, list, points, normals, places; const Kind *kind; uint16_t index[MUZZLE], white[WHITES]; int whites; OwnKickBone bones[BONES]; } Face;
+typedef struct { uint32_t object, list, points, normals, places; const Kind *kind; uint32_t moved, moved_at; uint16_t index[MUZZLE], white[WHITES]; int whites; OwnKickBone bones[BONES]; } Face;
 
 static uint8_t *at(uint32_t address) { return GUEST_BASE + (address & 0x3fffffffu); }
 static uint32_t half(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
@@ -49,6 +55,11 @@ static uint32_t next_strip(const uint8_t *list, uint32_t size, uint32_t *here) {
   }
   return 0;
 }
+// Matrices for more words than any list has: the chip leaves the rest of the list unread.
+static void end_list(uint8_t *list) {
+  static const uint8_t END[LIST_END] = {0x10, 0xff, 0xff, 0xff, 0x00};
+  memcpy(list + MOST_LIST - LIST_END, END, sizeof END);
+}
 // The same triangles facing the other way. A strip with an odd number of corners is told from its end. One with an even number
 // begins with its first corner twice, or no longer does. Twice around it is as it was. Returns its size, or 0 if it doesn't fit.
 static uint32_t turn_around(const uint8_t *list, uint32_t size, uint8_t *to) {
@@ -59,7 +70,7 @@ static uint32_t turn_around(const uint8_t *list, uint32_t size, uint8_t *to) {
     const uint8_t *corners = list + here + 3;
     const int twice = count > 3 && count & 1 && !memcmp(corners, corners + 6, 6);
     const uint32_t now = twice ? count - 1 : count & 1 ? count : count + 1;
-    if (end + 3 + now * 6 > MOST_LIST) return 0;
+    if (end + 3 + now * 6 > MOST_LIST - LIST_END) return 0;
     to[end] = list[here], put_half(to + end + 1, (int)now), end += 3;
     if (twice) memcpy(to + end, corners + 6, now * 6);
     else if (!(count & 1)) memcpy(to + end, corners, 6), memcpy(to + end + 6, corners, count * 6);
@@ -67,7 +78,15 @@ static uint32_t turn_around(const uint8_t *list, uint32_t size, uint8_t *to) {
     end += now * 6, here += 3 + count * 6;
   }
   memset(to + end, 0, MOST_LIST - end);
+  end_list(to);
   return end;
+}
+// Changes a list on the commands thread, when all that was asked of the chip before is read.
+typedef struct { uint8_t *to; const uint8_t *from; uint32_t size, kept; } Change;
+static void change_list(void *what) {
+  const Change *change = what;
+  memcpy(change->to, change->from, change->size);
+  if (change->kept) memset(at(change->kept), 0, KEPT);
 }
 
 static uint32_t piece_of(uint32_t object, int which) { return read_word(read_word(object + 36) + (uint32_t)which * 8 + 4); }
@@ -87,8 +106,10 @@ static int look(Face *f, uint32_t object) {
   if (!in_memory(f->list) || !in_memory(f->points) || !in_memory(f->normals) || !in_memory(f->places)) return 0;
   const uint32_t list = read_word(smiles + 4), size = read_word(smiles + 8);
   const int changed = read_word(kept_at(f) + AT_MARK) == MARK;
-  if (changed ? list != f->list : list <= f->list || list + size != f->list + f->kind->room) return 0;
-  if (size > MOST_LIST) return 0;
+  // Moved, with its old place not used yet: a state may have been saved then too.
+  const int moved = !changed && list == f->list;
+  if (changed || moved ? list != f->list : list <= f->list || list + size != f->list + f->kind->room) return 0;
+  if (size > MOST_LIST || (moved && (size < MOST_LIST / 2 || size > MOST_LIST - LIST_END))) return 0;
   uint8_t used[8192 / 8] = {0};
   uint32_t here = 0, count;
   while ((count = next_strip(at(list), size, &here))) {
@@ -98,15 +119,28 @@ static int look(Face *f, uint32_t object) {
   int found = 0;
   for (uint32_t i = 0; i < 8192; i++) if (used[i / 8] >> i % 8 & 1) { if (found == MUZZLE) return 0; f->index[found++] = (uint16_t)i; }
   if (found != MUZZLE) return 0;
+  if (!changed && !moved) {
+    if (size > MOST_LIST - LIST_END || f->list + size > list) return 0;
+    Change change = {at(f->list), at(list), size, 0};
+    gx_run_on_graphics(change_list, &change);
+    put_word(smiles + 4, f->list);
+  }
   if (!changed) {
+    enum { FRAMES = 4 };
+    if (!moved || f->moved != f->list) f->moved = f->list, f->moved_at = gx_frame_number();
+    f->object = object;  // Its place here is kept meanwhile.
+    if (gx_frame_number() - f->moved_at < FRAMES) return 0;
+    f->moved = 0;
     static uint8_t copy[MOST_LIST];
     memset(copy, 0, sizeof copy), memcpy(copy, at(list), size);
-    memcpy(at(f->list), copy, sizeof copy);
-    memset(at(kept_at(f)), 0, KEPT);
+    for (uint32_t i = MOST_LIST - LIST_END; i < MOST_LIST; i++) if (copy[i]) return 0;
+    end_list(copy);
+    Change change = {at(f->list), copy, MOST_LIST, kept_at(f)};
+    gx_run_on_graphics(change_list, &change);
     for (int i = 0; i < MUZZLE; i++) memcpy(at(kept_at(f) + AT_POINTS + (uint32_t)i * 6), at(f->points + f->index[i] * 6u), 6);
     put_word(smiles + 4, f->list), put_word(smiles + 8, MOST_LIST), put_word(kept_at(f) + AT_SIDE, 1), put_word(kept_at(f) + AT_OPEN, 0x7fffffff);
     put_word(kept_at(f) + AT_MARK, MARK);
-  }
+  } else if (!at(f->list)[MOST_LIST - LIST_END]) end_list(at(f->list));  // From a state saved before the lists had an end.
   modern_kick_rest(read_word(object + NODES_LIST), f->bones);
   f->object = object;
   return 1;
@@ -163,7 +197,8 @@ static void set_mouth(const Face *f, int side, float open) {
   if (was != side) {
     static uint8_t turned_list[MOST_LIST];
     if (!turn_around(at(f->list), MOST_LIST, turned_list)) return;
-    memcpy(at(f->list), turned_list, MOST_LIST);
+    Change change = {at(f->list), turned_list, MOST_LIST, 0};
+    gx_run_on_graphics(change_list, &change);
     for (int i = 0; i < MUZZLE; i++) { uint8_t *n = at(f->normals + f->index[i] * 3u); *n = (uint8_t)(*n == 0x80 ? 0x7f : -*n); }
   }
   for (int i = 0; i < MUZZLE; i++) {

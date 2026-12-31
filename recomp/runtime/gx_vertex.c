@@ -380,9 +380,48 @@ static ReadPart color_reader(int type) {
   return readers[type > COLOR_RGBA8 ? COLOR_RGBA8 : type];
 }
 
+typedef struct { const uint8_t *first; uint32_t room, stride; int unmapped; } Array;  // See array_at.
+
+// Each reader again, for one part of many vertices in a row: called once for all of them
+// rather than once for each, with the reader inside the loop. `at` is the part in the first
+// of the stream's vertices, `bytes` apart, and `to` its place in the first Vertex. An index
+// past the end of memory leaves its part as it was.
+typedef void (*ReadMany)(const Array *array, int kind, const uint8_t *at, uint32_t bytes, int count, uint8_t *to, float scale);
+#define MANY(name) \
+  static void name##_many(const Array *array, int kind, const uint8_t *at, uint32_t bytes, int count, uint8_t *to, float scale) { \
+    const uint8_t *first = array->first; \
+    uint32_t room = array->room, stride = array->stride; \
+    if (kind == KIND_INDEX16) { \
+      for (int n = 0; n < count; n++, at += bytes, to += sizeof(Vertex)) { \
+        uint32_t offset = big16(at) * stride; \
+        if (offset < room) name(first + offset, (float *)to, scale); \
+      } \
+    } else if (kind == KIND_INDEX8) { \
+      for (int n = 0; n < count; n++, at += bytes, to += sizeof(Vertex)) { \
+        uint32_t offset = at[0] * stride; \
+        if (offset < room) name(first + offset, (float *)to, scale); \
+      } \
+    } else { \
+      for (int n = 0; n < count; n++, at += bytes, to += sizeof(Vertex)) name(at, (float *)to, scale); \
+    } \
+  }
+#define EACH_READER(DO) \
+  DO(read_u8_1) DO(read_s8_1) DO(read_u16_1) DO(read_s16_1) DO(read_float_1) DO(read_u8_2) DO(read_s8_2) DO(read_u16_2) DO(read_s16_2) DO(read_float_2) \
+  DO(read_u8_3) DO(read_s8_3) DO(read_u16_3) DO(read_s16_3) DO(read_float_3) DO(read_rgb565) DO(read_rgb8) DO(read_rgba4) DO(read_rgba6) DO(read_rgba8)
+EACH_READER(MANY)
+#undef MANY
+
+static ReadMany many_reader(ReadPart read) {
+#define MANY_OF(name) if (read == name) return name##_many;
+  EACH_READER(MANY_OF)
+#undef MANY_OF
+  return 0;
+}
+
 enum { MOST_STEPS = 12 };
 typedef struct {
   ReadPart read;     // None for a normal with its tangent and binormal, which the vertex keeps apart.
+  ReadMany many;     // The same for many vertices, or none.
   uint8_t kind, array;
   uint16_t at, out;  // The part's place in the stream's vertex, and in Vertex.
   float scale;
@@ -396,7 +435,7 @@ static Plan plans[8];
 static unsigned plan_written[8];
 
 static void plan_step(Plan *plan, ReadPart read, int kind, int array, uint32_t at, size_t out, float scale) {
-  plan->steps[plan->steps_count++] = (Step){read, (uint8_t)kind, (uint8_t)array, (uint16_t)at, (uint16_t)out, scale};
+  plan->steps[plan->steps_count++] = (Step){read, many_reader(read), (uint8_t)kind, (uint8_t)array, (uint16_t)at, (uint16_t)out, scale};
 }
 
 static const Plan *plan_for(int format) {
@@ -443,8 +482,6 @@ static const Plan *plan_for(int format) {
 // Where an array's elements start in this process, and how far past its start the
 // memory it's in goes: an index whose element starts beyond that has no memory, as host()
 // says. No index times stride reaches from one block of memory into another.
-typedef struct { const uint8_t *first; uint32_t room, stride; int unmapped; } Array;
-
 static Array array_at(uint32_t base, uint32_t stride) {
   uint32_t physical = base & 0x3fffffffu, room = 0;
   if (physical < MEM1_SIZE) room = MEM1_SIZE - physical;
@@ -489,7 +526,53 @@ static const Prepared *prepare(int format, const Plan *plan, const Format *f) {
   return ready;
 }
 
+// Whether a draw's vertices can be read a part at a time: every part has a reader for many,
+// no array starts outside memory, and no index leaves its vertex out.
+static int whole_draw(const Plan *plan, const Prepared *ready, const uint8_t *data, int count) {
+  for (int k = 0; k < plan->steps_count; k++) {
+    const Step *step = &plan->steps[k];
+    int indexed = step->kind == KIND_INDEX8 || step->kind == KIND_INDEX16;
+    if (!step->many || (indexed && ready->arrays[k].unmapped)) return 0;
+    if (!indexed || step->array != ARRAY_POSITION) continue;
+    const uint8_t *at = data + step->at;
+    uint32_t left_out = 0;
+    if (step->kind == KIND_INDEX8) {
+      for (int n = 0; n < count; n++, at += plan->bytes) left_out |= at[0] == NULL_INDEX8;
+    } else {
+      for (int n = 0; n < count; n++, at += plan->bytes) left_out |= big16(at) == NULL_INDEX16;
+    }
+    if (left_out) return 0;
+  }
+  return 1;
+}
+
+// A part at a time, for a few vertices at once so they stay in the processor's nearest
+// memory. What it writes is what read_vertices_planned does, which chooses it.
+static int read_vertices_by_part(const Plan *plan, const Prepared *ready, const uint8_t *data, int count, Vertex *out, const Format *f) {
+  enum { AT_ONCE = 48 };
+  const int position_index = f->position_index, matrices = position_index | ready->coordinate_matrix_count;
+  const uint32_t bytes = plan->bytes;
+  for (int from = 0; from < count; from += AT_ONCE) {
+    int some = count - from < AT_ONCE ? count - from : AT_ONCE;
+    const uint8_t *vertex = data + (size_t)from * bytes;
+    Vertex *v = out + from;
+    for (int n = 0; n < some; n++) v[n] = ready->start;
+    for (int n = 0; matrices && n < some; n++) {
+      const uint8_t *index = vertex + (size_t)n * bytes;
+      if (position_index) v[n].matrix[VERTEX_MATRIX_POSITION] = *index++ & MATRIX_INDEX_MASK;
+      for (int k = 0; k < ready->coordinate_matrix_count; k++) v[n].matrix[VERTEX_MATRIX_COORDINATE + ready->coordinate_matrices[k]] = *index++ & MATRIX_INDEX_MASK;
+    }
+    for (int k = 0; k < plan->steps_count; k++) {
+      const Step *step = &plan->steps[k];
+      step->many(&ready->arrays[k], step->kind, vertex + step->at, bytes, some, (uint8_t *)v + step->out, step->scale);
+    }
+  }
+  if (count > 0) keep_last_normals(f, &out[count - 1]);
+  return count;
+}
+
 static int read_vertices_planned(const Plan *plan, const Prepared *ready, const uint8_t *data, int count, Vertex *out, const Format *f) {
+  if (whole_draw(plan, ready, data, count)) return read_vertices_by_part(plan, ready, data, count, out, f);
   const Step *steps = plan->steps;
   const int steps_count = plan->steps_count, position_index = f->position_index, coordinate_matrix_count = ready->coordinate_matrix_count;
   const uint32_t bytes = plan->bytes;

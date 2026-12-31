@@ -263,21 +263,26 @@ void idle_wait(void) {
 }
 
 // For a game that waits for the screen by reading the retrace count over and over, which on a
-// Wii costs nothing and here holds a whole processor. Sleeps as idle_wait does, but wakes two
-// milliseconds ahead of the display's next moment, since a sleep can end that late, and then
+// Wii costs nothing and here holds a whole processor. Sleeps as idle_wait does, but wakes
+// ahead of the display's next moment, since a sleep can end late, and then
 // each look takes that moment as it comes: left for the next check, 2,000 looks away, frames
 // began up to a millisecond early or late.
+// How far ahead is learned from the sleeps themselves: two milliseconds of looking, a tenth
+// of a frame of a processor, where they do end late, and down to one where they end within a
+// fraction of that, as they nearly always do on Windows 11. One sleep that ends late
+// brings the two milliseconds back at once, and each on time takes a little off.
 void rest_until_due(void) {
-  static const uint64_t WATCHED_TICKS = TIME_BASE_HZ / 500, LEAST_TICKS = TIME_BASE_HZ / 10000;
+  static const uint64_t MOST_WATCHED = TIME_BASE_HZ / 500, LEAST_WATCHED = TIME_BASE_HZ / 1000, LEAST_TICKS = TIME_BASE_HZ / 10000;
+  static uint64_t watched = TIME_BASE_HZ / 500;
   static int spin = -1;
   if (spin < 0) spin = getenv("WII_RECOMP_IDLE_SPIN") != 0;
   if (spin || !(cpu.msr & INTERRUPTS_ENABLED) || something_due()) return;
   uint64_t now = time_base(), wait = IDLE_SLEEP_TICKS, screen = vi_next_due(now);
-  if (screen <= now + WATCHED_TICKS + LEAST_TICKS) {
+  if (screen <= now + watched + LEAST_TICKS) {
     if (screen <= now) poll_interrupts();
     return;
   }
-  wait = sooner(wait, now, screen - WATCHED_TICKS);
+  wait = sooner(wait, now, screen - watched);
   if (decrementer_armed) wait = sooner(wait, now, decrementer_deadline);
   wait = sooner(wait, now, graphics_next_due());
   wait = sooner(wait, now, audio_next_due());
@@ -287,7 +292,10 @@ void rest_until_due(void) {
   TIMELINE_BEGIN("rest until due");
   host_sleep(wait * NANOSECONDS / TIME_BASE_HZ / speed);
   TIMELINE_END("rest until due");
-  stage_add(STAGE_IDLE, time_base() - now);
+  uint64_t slept = time_base() - now, late = slept > wait ? slept - wait : 0;
+  if (late > LEAST_WATCHED * 3 / 4) watched = MOST_WATCHED;
+  else if (watched > LEAST_WATCHED) watched -= (watched - LEAST_WATCHED + 255) / 256;
+  stage_add(STAGE_IDLE, slept);
   poll_interrupts();
 }
 

@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gx_encode.h"
 
@@ -103,14 +104,28 @@ void gx_copy_texel(const CopyEncoding *e, const CopySource *s, int x, int y, uin
   for (int i = 0; i < 4; i++) texel[i] = (uint8_t)clamp(value[i], 0, 255);
 }
 
-// A row of texels. Most copies have no filter beyond the texel's own row, no gamma, no
-// YUV and no halving, and those take each pixel as it's stored, with no more working out.
-// One row of pixels as stored, the copy's row `y` with its edges held as fetch holds them.
-static void stored_row(const CopyEncoding *e, const CopySource *s, int y, int count, int *out) {
+// One row of pixels as stored, the copy's row `y` with its edges held as fetch holds them,
+// four bytes a pixel in the order as_stored gives them. The whole pixel is worked out at
+// once, and the picture's format chosen once a row, so the compiler does eight together.
+static void stored_row(const CopyEncoding *e, const CopySource *s, int y, int count, uint8_t *out) {
   int top = e->clamp_top ? s->y : 0, bottom = (e->clamp_bottom ? s->y + (int)e->height : s->height) - 1;
   int at_y = clamp(clamp(s->y + y, top, bottom > top ? bottom : top), 0, s->height - 1);
   const uint32_t *line = s->pixels + (size_t)at_y * (size_t)s->width;
-  for (int x = 0; x < count; x++) as_stored(e, line[clamp(s->x + x, 0, s->width - 1)], out + x * 4);
+  // Texels before the area's left edge and past its right one hold the edge's pixel.
+  int first = clamp(-s->x, 0, count), last = clamp(s->width - s->x, first, count);
+  uint32_t *row = (uint32_t *)out;
+  for (int x = 0; x < first; x++) row[x] = line[0];
+  if (last > first) memcpy(row + first, line + s->x + first, (size_t)(last - first) * sizeof *row);
+  for (int x = last; x < count; x++) row[x] = line[s->width - 1];
+  if (e->depth) {
+    for (int x = 0; x < count; x++) row[x] = ((row[x] >> 16) & 0xff) | (row[x] & 0xff00) | ((row[x] & 0xff) << 16) | 0xff000000u;
+  } else if (e->pixel_format == PICTURE_RGBA6_Z24) {
+    for (int x = 0; x < count; x++) row[x] = (row[x] & 0xfcfcfcfcu) | ((row[x] >> 6) & 0x03030303u);
+  } else if (e->pixel_format == PICTURE_RGB565_Z16) {
+    for (int x = 0; x < count; x++) row[x] = (row[x] & 0xf8fcf8u) | ((row[x] >> 5) & 0x070007u) | ((row[x] >> 6) & 0x000300u) | 0xff000000u;
+  } else {
+    for (int x = 0; x < count; x++) row[x] |= 0xff000000u;
+  }
 }
 
 // A row of texels. Most copies have no gamma, no YUV and no halving, and those take each
@@ -122,28 +137,78 @@ static void texel_row(const CopyEncoding *e, const CopySource *s, int y, int cou
     for (int x = 0; x < count; x++) gx_copy_texel(e, s, x, y, row + x * 4);
     return;
   }
-  static int *rows;
-  static size_t rows_size;
-  if ((size_t)count * 12 > rows_size) rows = realloc(rows, (rows_size = (size_t)count * 12) * sizeof *rows);
-  int *previous = rows, *current = rows + count * 4, *next = rows + count * 8;
   uint32_t above = (uint32_t)e->filter[0] + e->filter[1], middle = (uint32_t)e->filter[2] + e->filter[3] + e->filter[4];
   uint32_t below = (uint32_t)e->filter[5] + e->filter[6];
-  int wraps = above + middle + below >= 128;  // Weights adding up to 128 or more wrap past 511, as in gx_copy_texel.
+  if (middle == 64 && !above && !below) {  // The filter leaves each pixel as it is.
+    stored_row(e, s, y, count, row);
+    return;
+  }
+  static uint8_t *rows;
+  static size_t rows_size;
+  size_t bytes = (size_t)count * 4;
+  if (bytes * 3 > rows_size) rows = realloc(rows, rows_size = bytes * 3);
+  uint8_t *previous = rows, *current = rows + bytes, *next = rows + bytes * 2;
+  uint32_t kept = above + middle + below >= 128 ? 0x1ff : ~0u;  // Weights adding up to 128 or more wrap past 511, as in gx_copy_texel.
   stored_row(e, s, y, count, current);
   if (above || below) {
     stored_row(e, s, y - 1, count, previous);
     stored_row(e, s, y + 1, count, next);
-  }
-  for (int x = 0; x < count; x++) {
-    for (int i = 0; i < 3; i++) {
-      int at = x * 4 + i;
-      uint32_t sum = (uint32_t)current[at] * middle;
-      if (above || below) sum += (uint32_t)previous[at] * above + (uint32_t)next[at] * below;
-      sum >>= 6;
-      if (wraps) sum &= 0x1ff;
+    for (size_t at = 0; at < bytes; at++) {
+      uint32_t sum = ((current[at] * middle + previous[at] * above + next[at] * below) >> 6) & kept;
       row[at] = (uint8_t)(sum > 255 ? 255 : sum);
     }
-    row[x * 4 + 3] = (uint8_t)current[x * 4 + 3];
+  } else {
+    for (size_t at = 0; at < bytes; at++) {
+      uint32_t sum = ((current[at] * middle) >> 6) & kept;
+      row[at] = (uint8_t)(sum > 255 ? 255 : sum);
+    }
+  }
+  for (int x = 0; x < count; x++) row[x * 4 + 3] = current[x * 4 + 3];  // The filter is on color only.
+}
+
+// A row of blocks from its rows of texels. Made for one format at a time (the calls below),
+// so the format isn't asked again for every texel.
+static inline __attribute__((always_inline)) void pack_blocks(uint32_t format, int block_width, int block_height, const uint8_t *strip, int texels_across,
+                                                               uint32_t across, uint32_t block_bytes, uint8_t *block) {
+  for (uint32_t column = 0; column < across; column++, block += block_bytes) {
+    for (int ty = 0; ty < block_height; ty++) {
+      const uint8_t *t = strip + ((size_t)ty * (size_t)texels_across + (size_t)column * (size_t)block_width) * 4;
+      for (int tx = 0; tx < block_width; tx++, t += 4) {
+        int index = ty * block_width + tx;
+        switch (format) {
+          case COPY_R4: {
+            uint8_t *byte = &block[index / 2];
+            *byte = (uint8_t)(index & 1 ? (*byte & 0xf0) | (t[0] >> 4) : (t[0] & 0xf0) | (*byte & 0x0f));
+            break;
+          }
+          case COPY_R8_LOW: case COPY_R8: block[index] = t[0]; break;
+          case COPY_A8: block[index] = t[3]; break;
+          case COPY_G8: block[index] = t[1]; break;
+          case COPY_B8: block[index] = t[2]; break;
+          case COPY_RA4: block[index] = (uint8_t)((t[3] & 0xf0) | (t[0] >> 4)); break;
+          case COPY_RA8: block[index * 2] = t[3], block[index * 2 + 1] = t[0]; break;
+          case COPY_RG8: block[index * 2] = t[1], block[index * 2 + 1] = t[0]; break;
+          case COPY_GB8: block[index * 2] = t[2], block[index * 2 + 1] = t[1]; break;
+          case COPY_RGB565: {
+            uint32_t v = ((uint32_t)(t[0] >> 3) << 11) | ((uint32_t)(t[1] >> 2) << 5) | (t[2] >> 3);
+            block[index * 2] = (uint8_t)(v >> 8), block[index * 2 + 1] = (uint8_t)v;
+            break;
+          }
+          case COPY_RGB5A3: {
+            // Opaque enough for three bits of alpha to be all ones: five bits a color instead.
+            uint32_t v = t[3] >= 224 ? 0x8000u | ((uint32_t)(t[0] >> 3) << 10) | ((uint32_t)(t[1] >> 3) << 5) | (t[2] >> 3)
+                                     : ((uint32_t)(t[3] >> 5) << 12) | ((uint32_t)(t[0] >> 4) << 8) | ((uint32_t)(t[1] >> 4) << 4) | (t[2] >> 4);
+            block[index * 2] = (uint8_t)(v >> 8), block[index * 2 + 1] = (uint8_t)v;
+            break;
+          }
+          case COPY_RGBA8:  // Alpha and red in the block's first half, green and blue in its second.
+            block[index * 2] = t[3], block[index * 2 + 1] = t[0];
+            block[BLOCK_BYTES + index * 2] = t[1], block[BLOCK_BYTES + index * 2 + 1] = t[2];
+            break;
+          default: break;
+        }
+      }
+    }
   }
 }
 
@@ -159,45 +224,13 @@ void gx_encode_copy(const CopyEncoding *e, const CopySource *s, uint8_t *out) {
   for (uint32_t row = 0; row < rows; row++) {
     uint8_t *block = out + (size_t)row * e->stride;
     for (int ty = 0; ty < block_height; ty++) texel_row(e, s, (int)row * block_height + ty, texels_across, strip + (size_t)ty * texels_across * 4);
-    for (uint32_t column = 0; column < across; column++, block += block_bytes) {
-      for (int ty = 0; ty < block_height; ty++) {
-        for (int tx = 0; tx < block_width; tx++) {
-          int x = (int)column * block_width + tx, index = ty * block_width + tx;
-          const uint8_t *t = strip + ((size_t)ty * texels_across + x) * 4;
-          switch (e->format) {
-            case COPY_R4: {
-              uint8_t *byte = &block[index / 2];
-              *byte = (uint8_t)(index & 1 ? (*byte & 0xf0) | (t[0] >> 4) : (t[0] & 0xf0) | (*byte & 0x0f));
-              break;
-            }
-            case COPY_R8_LOW: case COPY_R8: block[index] = t[0]; break;
-            case COPY_A8: block[index] = t[3]; break;
-            case COPY_G8: block[index] = t[1]; break;
-            case COPY_B8: block[index] = t[2]; break;
-            case COPY_RA4: block[index] = (uint8_t)((t[3] & 0xf0) | (t[0] >> 4)); break;
-            case COPY_RA8: block[index * 2] = t[3], block[index * 2 + 1] = t[0]; break;
-            case COPY_RG8: block[index * 2] = t[1], block[index * 2 + 1] = t[0]; break;
-            case COPY_GB8: block[index * 2] = t[2], block[index * 2 + 1] = t[1]; break;
-            case COPY_RGB565: {
-              uint32_t v = ((uint32_t)(t[0] >> 3) << 11) | ((uint32_t)(t[1] >> 2) << 5) | (t[2] >> 3);
-              block[index * 2] = (uint8_t)(v >> 8), block[index * 2 + 1] = (uint8_t)v;
-              break;
-            }
-            case COPY_RGB5A3: {
-              // Opaque enough for three bits of alpha to be all ones: five bits a color instead.
-              uint32_t v = t[3] >= 224 ? 0x8000u | ((uint32_t)(t[0] >> 3) << 10) | ((uint32_t)(t[1] >> 3) << 5) | (t[2] >> 3)
-                                       : ((uint32_t)(t[3] >> 5) << 12) | ((uint32_t)(t[0] >> 4) << 8) | ((uint32_t)(t[1] >> 4) << 4) | (t[2] >> 4);
-              block[index * 2] = (uint8_t)(v >> 8), block[index * 2 + 1] = (uint8_t)v;
-              break;
-            }
-            case COPY_RGBA8:  // Alpha and red in the block's first half, green and blue in its second.
-              block[index * 2] = t[3], block[index * 2 + 1] = t[0];
-              block[BLOCK_BYTES + index * 2] = t[1], block[BLOCK_BYTES + index * 2 + 1] = t[2];
-              break;
-            default: break;
-          }
-        }
-      }
+    switch (e->format) {
+#define PACK(format, width, height) case format: pack_blocks(format, width, height, strip, texels_across, across, block_bytes, block); break;
+      PACK(COPY_R4, 8, 8)
+      PACK(COPY_R8_LOW, 8, 4) PACK(COPY_R8, 8, 4) PACK(COPY_A8, 8, 4) PACK(COPY_G8, 8, 4) PACK(COPY_B8, 8, 4) PACK(COPY_RA4, 8, 4)
+      PACK(COPY_RA8, 4, 4) PACK(COPY_RG8, 4, 4) PACK(COPY_GB8, 4, 4) PACK(COPY_RGB565, 4, 4) PACK(COPY_RGB5A3, 4, 4) PACK(COPY_RGBA8, 4, 4)
+#undef PACK
+      default: break;
     }
   }
 }

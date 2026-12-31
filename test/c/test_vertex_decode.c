@@ -18,7 +18,7 @@ static uint32_t next(void) {
   return seed;
 }
 
-enum { MOST = 48, DRAWS = 200000 };
+enum { MOST = 130, DRAWS = 200000 };
 
 // Where an array may start: memory 1 and 2 anywhere, near their ends, the locked cache,
 // and the gaps between, with the high bits games set or not. Near an end the elements are
