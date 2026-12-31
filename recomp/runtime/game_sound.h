@@ -15,6 +15,9 @@ int game_sound_gain(uint32_t address);
 int game_sound_effects(void);
 // Whether the game's surround sound is to be heard as it is in headphones (binaural.c).
 int game_sound_headphones(void);
+
+// Whether the Werehog's common fights leave the stage's music on (experiment_battle_music.py).
+int battle_music_off(void);
 // Ends what still sounds of a sound that is about to be played again. The first address is the
 // game's own list of the sounds it plays.
 void game_sound_again(uint32_t sounds, uint32_t number);

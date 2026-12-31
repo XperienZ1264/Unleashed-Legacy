@@ -27,6 +27,7 @@ from collections import Counter
 from pathlib import Path
 
 import discs
+import experiment_battle_music
 import experiment_classic_controller
 import experiment_cutscene_menu
 import experiment_fps
@@ -1337,6 +1338,9 @@ def main():
     if hooked:
         print("experiment:", hooked)
     hooked = experiment_werehog_360.add_hooks(out)  # His Xbox 360 style.
+    if hooked:
+        print("experiment:", hooked)
+    hooked = experiment_battle_music.add_hooks(out)  # The music of his fights, which can be turned off.
     if hooked:
         print("experiment:", hooked)
     hooked = experiment_save_icons.add_hooks(out)  # The player's own icons for Sonic Unleashed's game data.

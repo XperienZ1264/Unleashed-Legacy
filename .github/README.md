@@ -11,13 +11,14 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 ## What it does
 
 - 30 to 60 fps, with the game's speeds corrected at 60, and a choice of internal resolution, antialiasing and shadows.
+- Ready-made graphics: *Wii*, as close to the console as the port gets; *Ultra*, everything at its best; or your own choices.
 - Two ways to play, chosen for each save: *Original*, as on the Wii, and *Modern*, with a ring-powered boost, a new control layout, new moves, a redrawn interface and Super Sonic.
 - Xbox, PlayStation 4 and 5, Switch Pro and Wii Classic controllers, or keyboard and mouse, each with its own button pictures.
-- Headphone surround, and improved cutscenes.
+- Headphone surround, improved cutscenes, and the choice of keeping the stage's music during the modern Werehog's fights.
 
 ## Install
 
-1. Download `UnleashedLegacy-1.3.1-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
+1. Download `UnleashedLegacy-1.4.0-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
 2. Open `UnleashedLegacy.exe` and choose your disc image.
 
 It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free while installing. Windows may warn that the program is not signed. If Microsoft Visual C++ is missing, the installer downloads it from Microsoft.
@@ -38,7 +39,7 @@ Please do not attach files from the game or its disc.
 ## Known limits
 
 - Only the USA disc, revision 0.
-- Version 1.3.1 has been tried on one computer, with an NVIDIA card. AMD cards are meant to work and have not been tried yet. Processors without AVX2 have their own build, which has had little testing.
+- Version 1.4.0 has been tried on one computer, with an NVIDIA card. AMD cards are meant to work and have not been tried yet. Processors without AVX2 have their own build, which has had little testing.
 
 ## Source code
 

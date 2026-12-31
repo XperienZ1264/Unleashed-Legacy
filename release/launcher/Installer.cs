@@ -41,7 +41,7 @@ static class Jobs
 
 public sealed class Installer
 {
-    public const string Version = "1.3.1", GameId = "RSVE8P", TitleKey = "00010000-52535645";
+    public const string Version = "1.4.0", GameId = "RSVE8P", TitleKey = "00010000-52535645";
     // The three files that hold the game's code, as they are on the disc the port was made for.
     static readonly string[,] Known =
     {

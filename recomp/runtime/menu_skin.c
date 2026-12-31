@@ -813,7 +813,7 @@ int menu_skin(Vertex *v, int count, int strip, unsigned frame) {
     last_frame = frame, over_label = 0;
     memset(&done, 0, sizeof done), group.kind = NO_GROUP;
     chosen_flag = 0;
-    int high = video_settings_area_height(), wide = video_settings_area_width();
+    int high = video_settings_menu_lines(), wide = high ? video_settings_area_width() * high / video_settings_area_height() : 0;
     if (high < 200 || wide < 200) high = 1080, wide = 1920;
     scale = (float)high / 1024, across = (float)wide / scale, unit_x = across / 640;
   }

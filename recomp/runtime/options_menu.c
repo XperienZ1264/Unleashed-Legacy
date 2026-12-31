@@ -42,8 +42,8 @@ static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS 
 static const OptionRow tab_rows[TABS][24] = {
   {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
   {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
-  {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
-  {HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
+  {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
+  {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
    ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
 };
 static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
@@ -161,6 +161,7 @@ static int row_ready(OptionRow row) {
   case ROW_ALPHA: return gx_samples_most > 1 && state.samples;
   case ROW_MONITOR: return window_monitors() > 1;
   case ROW_BLUR: return state.modern_sonic;
+  case ROW_BATTLE: return state.werehog;
   case ROW_SONIC: case ROW_WEREHOG: return !save_select_mode_locked(menu.over_map);  // Chosen as a game is created.
   default: return 1;
   }
@@ -191,8 +192,10 @@ static Value value_of(const Item *item) {
   case ROW_WEREHOG: plain = say(state.werehog ? SAY_MODERN : SAY_ORIGINAL); break;
   case ROW_MASTER: v.level = state.volume * 10; break;
   case ROW_MUSIC: v.level = state.music * 10; break;
+  case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
   case ROW_EFFECTS: v.level = state.effects * 10; break;
   case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
+  case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : state.preset == PRESET_ULTRA ? "ULTRA" : say(SAY_PRESET_CUSTOM); break;
   case ROW_WINDOW: {
     int width, height;
     if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
@@ -275,6 +278,13 @@ static int change_full_size(int step, int round) {
   return 1;
 }
 
+// Whether changing a row by hand leaves the ready-made graphics for the player's own. In full
+// screen the resolution is how finely the game is drawn; in a window it is only the window's size.
+static int in_preset(OptionRow row) {
+  if (row == ROW_WINDOW) return window_fullscreen();
+  return row >= ROW_ASPECT && row <= ROW_RESET && row != ROW_FULLSCREEN && row != ROW_VSYNC && row != ROW_COUNTER;
+}
+
 // Changes a row by a step, left (-1) or right (+1), and puts it into effect. A press of A is a
 // step on that goes round. Returns whether anything changed.
 static int change(OptionRow row, int step, int round) {
@@ -305,6 +315,7 @@ static int change(OptionRow row, int step, int round) {
   case ROW_WEREHOG: state.werehog = !state.werehog, save_select_mode_changed(state.modern_sonic, state.werehog); break;
   case ROW_MASTER: if (!stepped(&state.volume, step, 0, 10, round)) return 0; audio_set_volume(state.volume * 10); break;
   case ROW_MUSIC: if (!stepped(&state.music, step, 0, 10, round)) return 0; break;
+  case ROW_BATTLE: state.battle_music = !state.battle_music; break;
   case ROW_EFFECTS: if (!stepped(&state.effects, step, 0, 10, round)) return 0; break;
   case ROW_CHANNELS: {  // Stereo, surround, and surround for headphones, which is the game's surround as well.
     int surround = game_byte(GAME_CHANNELS) == 2;
@@ -313,6 +324,11 @@ static int change(OptionRow row, int step, int round) {
     if ((to != 0) != surround) ask(OPTIONS_ASKS_CHANNELS + (to ? 2 : 1));
     break;
   }
+  case ROW_PRESET:  // Shown in the order Wii, Ultra, the player's own.
+    to = (state.preset + PRESETS - 1) % PRESETS;
+    if (!stepped(&to, step, 0, PRESETS - 1, round)) return 0;
+    options_preset_set((to + 1) % PRESETS);
+    break;
   case ROW_WINDOW:
     if (window_fullscreen()) { if (!change_full_size(step, round)) return 0; break; }
     if (!(to = window_size_step(step, round))) return 0; state.window_height = to;
@@ -362,6 +378,7 @@ static int change(OptionRow row, int step, int round) {
     break;
   default: return 0;
   }
+  if (in_preset(row)) state.preset = PRESET_CUSTOM;
   options_save();
   fprintf(stderr, "options: %s changed\n", row_words[row].name[WORDS_ENGLISH]);
   return 1;
@@ -475,6 +492,7 @@ static int slide_frame_rate(uint64_t now, int way) {
   if (step <= 0) return 0;
   menu.slid = far;
   if (!stepped(&state.frame_rate, way * step, OPTIONS_LEAST_FPS, OPTIONS_MOST_FPS, 0)) return 0;
+  state.preset = PRESET_CUSTOM;
   options_frame_rate_changed();
   menu.dirty = menu.unsaved = 1;
   if (now - menu.slid_sound_at >= REPEAT_NS) menu.slid_sound_at = now, ask(OPTIONS_ASKS_ACCEPTED);
@@ -767,7 +785,7 @@ static int draw(void) {
     draw_figure(c, item, &value);
     Area p = right_panel();
     float y = p.y + 296;
-    const char *about = item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
+    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
     y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
     if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
     if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
@@ -955,7 +973,9 @@ const UiCanvas *options_menu_picture(int width, int height, float *opacity, unsi
   // The game's own screen fades as this does; the map is there at once.
   const uint64_t leave = menu.over_map ? MAP_LEAVE_NS : LEAVE_NS;
   if (menu.leaving_at && now - menu.leaving_at >= leave) return 0;
-  if ((!there && !menu.leaving_at) || !menu.drawn || finished.width != width || finished.height != height || !finished.pixels) return 0;
+  if ((!there && !menu.leaving_at) || !menu.drawn || !finished.pixels) return 0;
+  // The one of another size goes on until the new one is drawn, if it has the window's shape.
+  if (abs(finished.width * height - width * finished.height) > 2 * (width + height)) return 0;
   float shown = menu.leaving_at ? 1 - (float)(now - menu.leaving_at) / (float)leave : (float)(now - menu.opened_at) / (float)FADE_NS;
   *opacity = shown < 0 ? 0 : shown > 1 ? 1 : shown;
   *serial = menu.serial;

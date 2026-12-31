@@ -178,4 +178,7 @@ void game_sound_again(uint32_t sounds, uint32_t number) {
 
 int game_sound_headphones(void) { return options_state.headphones; }
 
+// Asked by the game's code as a common fight of the Werehog's begins (experiment_battle_music.py).
+int battle_music_off(void) { return options_state.werehog && !options_state.battle_music; }
+
 int game_sound_effects(void) { return loudness(options_state.effects); }

@@ -1,4 +1,4 @@
-UNLEASHED LEGACY 1.3.1
+UNLEASHED LEGACY 1.4.0
 Unofficial PC port of the Wii version of Sonic Unleashed
 
 INSTALL

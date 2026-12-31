@@ -87,7 +87,7 @@ static int has_words(uint64_t hash) {
   }
   return 0;
 }
-static uint32_t times_now(void) { return video_settings_area_height() > 1100 ? 4 : 3; }
+static uint32_t times_now(void) { return video_settings_menu_lines() > 1100 ? 4 : 3; }
 
 static void *work(void *unused) {
   (void)unused;

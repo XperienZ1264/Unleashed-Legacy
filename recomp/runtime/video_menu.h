@@ -50,6 +50,7 @@ int video_settings_textures(void);  // The least anisotropic filtering for textu
 // menu picks another. Backends that can make the picture again between frames do.
 unsigned video_settings_scale_serial(void);
 void video_settings_scale(int *numerator, int *denominator);
+int video_settings_menu_lines(void);   // How finely the port draws its own menus and letters.
 int video_settings_area_height(void);  // Of the picture in the window, as last shown.
 int video_settings_area_width(void);
 int video_settings_drawn_height(void);  // The same at the resolution chosen for full screen: what the scale is a percentage of.

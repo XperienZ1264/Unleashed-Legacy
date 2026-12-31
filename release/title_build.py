@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 
-CHANGES = 24  # How many of the port's sets of changes to the game emit.py reports, each on a line.
+CHANGES = 25  # How many of the port's sets of changes to the game emit.py reports, each on a line.
 
 
 def translate(command):

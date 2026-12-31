@@ -29,7 +29,7 @@
 
 pthread_mutex_t options_lock = PTHREAD_MUTEX_INITIALIZER;
 OptionsState options_state = {.frame_rate = 30, .volume = 10, .music = 10, .effects = 10, .vsync = 1, .scale_denominator = 1, .icons = PAD_ICONS_XBOX,
-                              .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
+                              .battle_music = 1, .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
 #define settings options_state
 #define lock options_lock
 enum { MOST_TEXTURES = 4 };
@@ -104,6 +104,69 @@ int video_settings_quick_ps2(void) { return settings.quick_ps2; }
 int video_settings_werehog(void) { return settings.werehog && werehog_360test ? WEREHOG_360TEST : settings.werehog; }
 int video_settings_blur(void) { return settings.blur; }
 
+// The ready-made graphics: everything that sets how the game looks, put into effect together.
+static const char *const preset_names[PRESETS] = {"personalizado", "wii", "ultra"};
+enum { LOOKS = sizeof(OptionsLooks) / sizeof(int) };
+
+static OptionsLooks looks_now(void) {
+  return (OptionsLooks){.frame_rate = settings.frame_rate, .scale_numerator = settings.scale_numerator ? settings.scale_numerator : gx_scale_numerator, .scale_denominator = settings.scale_numerator ? settings.scale_denominator : gx_scale_denominator, .scale_percent = settings.scale_percent,
+                        .format = settings.format, .smooth = settings.smooth, .sharpness = settings.sharpness, .brightness = settings.brightness,
+                        .contrast = settings.contrast, .saturation = settings.saturation, .lines = settings.lines, .textures = settings.textures,
+                        .samples = settings.samples, .samples_alpha = settings.samples_alpha, .light = settings.light, .shadows = settings.shadows,
+                        .blur = settings.blur, .films = settings.films};
+}
+
+static void looks_apply(const OptionsLooks *looks) {
+  int scaled = looks->scale_numerator && looks->scale_numerator * (settings.scale_denominator ? settings.scale_denominator : 1) != settings.scale_numerator * looks->scale_denominator;
+  if (looks->scale_numerator) settings.scale_numerator = looks->scale_numerator, settings.scale_denominator = looks->scale_denominator;
+  settings.frame_rate = looks->frame_rate; settings.scale_percent = looks->scale_percent; settings.format = looks->format; settings.smooth = looks->smooth;
+  settings.sharpness = looks->sharpness; settings.brightness = looks->brightness; settings.contrast = looks->contrast; settings.saturation = looks->saturation;
+  settings.lines = looks->lines; settings.textures = looks->textures; settings.samples = looks->samples; settings.samples_alpha = looks->samples_alpha;
+  settings.light = looks->light; settings.shadows = looks->shadows; settings.blur = looks->blur; settings.films = looks->films;
+  if (scaled) options_scale_changed();
+  options_frame_rate_changed();
+  gx_copy_shadow_size(options_shadow_size(settings.shadows));
+  gx_samples_wanted = 1 << settings.samples, gx_samples_alpha = settings.samples_alpha, gx_light_bicubic = settings.light, gx_film_improved = settings.films;
+}
+
+// The values as the file has them, held within what each can be.
+static int looks_read(const char *text, OptionsLooks *looks) {
+  static const int least[LOOKS] = {OPTIONS_LEAST_FPS, 0, 1, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  static const int most[LOOKS] = {OPTIONS_MOST_FPS, 64, 16, 400, VIDEO_FORMATS - 1, 1, 10, 15, 15, 20, 10, MOST_TEXTURES, 3, 1, 1, MOST_SHADOWS, 1, 1};
+  int values[LOOKS];
+  for (int i = 0; i < LOOKS; i++) {
+    char *end;
+    long value = strtol(text, &end, 10);
+    if (end == text) return 0;
+    values[i] = value < least[i] ? least[i] : value > most[i] ? most[i] : (int)value, text = end;
+  }
+  memcpy(looks, values, sizeof values);
+  // A picture smaller than the Wii's or over five times it isn't one the menu can give.
+  if (looks->scale_numerator && (looks->scale_numerator < looks->scale_denominator || looks->scale_numerator > 5 * looks->scale_denominator)) looks->scale_numerator = 0;
+  return 1;
+}
+
+void options_preset_set(int preset) {
+  if (preset == settings.preset) return;
+  if (settings.preset == PRESET_CUSTOM) settings.own = looks_now();
+  OptionsLooks looks = settings.own;
+  if (preset == PRESET_WII) {
+    looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 1, .scale_denominator = 1, .format = VIDEO_FORMAT_ORIGINAL, .brightness = 10, .contrast = 10, .saturation = 10};
+  } else if (preset == PRESET_ULTRA) {  // The shape, colors and sharpness are taste rather than quality: they stay the player's.
+    looks.frame_rate = OPTIONS_MOST_FPS, looks.lines = 0, looks.textures = MOST_TEXTURES, looks.shadows = MOST_SHADOWS;
+    looks.smooth = looks.samples_alpha = looks.light = looks.blur = looks.films = 1;
+    for (looks.samples = 0; looks.samples < 3 && 2 << looks.samples <= gx_samples_most;) looks.samples++;  // The most the card can do.
+    // The finest step of the scale's own that this window can have.
+    int height = video_settings_drawn_height(), quarters = 4 * 5;
+    looks.scale_percent = 200;
+    while (height && !video_settings_scale_for(looks.scale_percent, height, &quarters) && looks.scale_percent > 50) looks.scale_percent -= 25;
+    looks.scale_numerator = quarters, looks.scale_denominator = 4;
+  }
+  settings.preset = preset;
+  looks_apply(&looks);
+  fprintf(stderr, "options: graphics as %s\n", preset_names[preset]);
+}
+
 void video_settings_load(void) {
   // What the launcher asked for is the start; the file, written from the menu, comes after.
   settings.fullscreen = env_flag("WII_RECOMP_FULLSCREEN", 1);  // Full screen with no border unless asked otherwise.
@@ -114,6 +177,7 @@ void video_settings_load(void) {
   FILE *file = fopen(settings_path(), "r");
   if (file) {
     char line[256];
+    int own_read = 0;
     while (fgets(line, sizeof line, file)) {
       int value;
       // pantalla_completa isn't read: the game always starts over the whole screen.
@@ -142,11 +206,15 @@ void video_settings_load(void) {
       else if (sscanf(line, "alto_en_pantalla_completa = %d", &value) == 1) settings.full_height = value > 0 ? clamped(value, 480, 8192) : 0;
       else if (sscanf(line, "desenfoque_mejorado = %d", &value) == 1) settings.blur = value != 0;
       else if (sscanf(line, "auriculares_envolvente = %d", &value) == 1) settings.headphones = value != 0;
+      else if (sscanf(line, "musica_de_combate = %d", &value) == 1) settings.battle_music = value != 0;
       else if (sscanf(line, "qte_de_ps2 = %d", &value) == 1) settings.quick_ps2 = value != 0;
       else if (sscanf(line, "cinematicas_mejoradas = %d", &value) == 1) settings.films = value != 0;
       else if (!strncmp(line, "selector_partidas = ", 20)) save_select_original = !strncmp(line + 20, "original", 8);
       else if (sscanf(line, "werehog_moderno = %d", &value) == 1) settings.werehog = value ? WEREHOG_MODERN : WEREHOG_ORIGINAL;
       else if (sscanf(line, "werehog_360test = %d", &value) == 1) werehog_360test = value != 0;
+      else if (!strncmp(line, "graficos_predeterminados = ", 27)) {
+        for (int i = 0; i < PRESETS; i++) if (!strncmp(line + 27, preset_names[i], strlen(preset_names[i]))) settings.preset = i;
+      } else if (!strncmp(line, "graficos_personalizados = ", 26)) own_read = looks_read(line + 26, &settings.own);
       else if (!strncmp(line, "voces = ", 8)) settings.japanese_voices = !strncmp(line + 8, "japones", 7);
       else if (sscanf(line, "subtitulos = %d", &value) == 1) settings.no_subtitles = value == 0;
       else if (sscanf(line, "iconos_playstation = %d", &value) == 1) settings.older[PAD_ICONS_PLAYSTATION] = value == 4;
@@ -164,6 +232,7 @@ void video_settings_load(void) {
       }
     }
     fclose(file);
+    if (!own_read) settings.preset = PRESET_CUSTOM;  // Without the player's own there would be nothing to go back to.
     fprintf(stderr, "video menu: settings from %s\n", settings_path());
   }
   modern_load();
@@ -194,13 +263,21 @@ void options_save(void) {
           settings.effects * 10, settings.blur, settings.japanese_voices ? "japones" : "ingles", !settings.no_subtitles);
   fprintf(file, "antialiasing_msaa = %d\nantialiasing_transparencias = %d\nfiltro_gi_bicubico = %d\n", settings.samples ? 1 << settings.samples : 0, settings.samples_alpha, settings.light);
   fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\n", settings.werehog, settings.films);
-  fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\n", settings.headphones, settings.quick_ps2);
+  fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\nmusica_de_combate = %d\n", settings.headphones, settings.quick_ps2, settings.battle_music);
   fprintf(file, "selector_partidas = %s\n", save_select_original ? "original" : "nuevo");
   if (werehog_360test) fprintf(file, "werehog_360test = 1\n");
   if (settings.scale_percent) fprintf(file, "escala_de_resolucion = %d\n", settings.scale_percent);
   if (settings.monitor) fprintf(file, "pantalla = %d\n", settings.monitor);
   if (settings.window_height) fprintf(file, "alto_de_ventana = %d\n", settings.window_height);
   if (settings.full_height) fprintf(file, "alto_en_pantalla_completa = %d\n", settings.full_height);
+  fprintf(file, "graficos_predeterminados = %s\n", preset_names[settings.preset]);
+  if (settings.preset != PRESET_CUSTOM) {
+    int values[LOOKS];
+    memcpy(values, &settings.own, sizeof values);
+    fprintf(file, "graficos_personalizados =");
+    for (int i = 0; i < LOOKS; i++) fprintf(file, " %d", values[i]);
+    fprintf(file, "\n");
+  }
   key_map_write(file);
   fclose(file);
 }
@@ -283,6 +360,16 @@ static int drawn_height(int height) {
   window_full_size(0, &whole_wide, &whole);
   return whole ? height * high / whole : height;
 }
+// How many lines the port's own menus and letters are drawn with: as many as the game's picture,
+// so a lower resolution makes them lighter as well. Under 480 their small words can't be read.
+int video_settings_menu_lines(void) {
+  enum { LINES = 456, LEAST = 480 };
+  int height = video_settings_area_height();
+  int lines = (settings.scale_numerator ? LINES * settings.scale_numerator / settings.scale_denominator : LINES * gx_scale_numerator / gx_scale_denominator);
+  if (lines < LEAST) lines = LEAST;
+  // The scale goes by quarters: one short of the window by less than that is meant to fill it.
+  return !height || lines + LINES / 4 >= height ? height : lines;
+}
 int video_settings_drawn_height(void) { return drawn_height(video_settings_area_height()); }
 
 // The window may be another size now: the picture follows, once it has kept that size for a moment.
@@ -328,16 +415,19 @@ const UiCanvas *video_menu_overlay(int width, int height, int *changed) {
   // On a very fine screen the menu is drawn at 1440 lines and stretched: finer takes too long.
   enum { MOST_LINES = 1440 };
   if (height <= 0 || width <= 0) return 0;
-  int lines = height > MOST_LINES ? MOST_LINES : height, across = (int)((int64_t)width * lines / height);
   pthread_mutex_lock(&lock);
   atomic_store(&area_width, width);
   follow_window(height, now);
+  int lines = video_settings_menu_lines();
+  if (lines > MOST_LINES) lines = MOST_LINES;
+  int across = (int)((int64_t)width * lines / height);
   static int counted = -1;
   static float opacity_drawn;
   static unsigned serial_drawn;
   float opacity = 0;
   unsigned serial = 0;
   const UiCanvas *menu = options_menu_picture(across, lines, &opacity, &serial);
+  if (menu) across = menu->width, lines = menu->height;  // At the size before, until it is drawn at the new one.
   static unsigned select_drawn;
   static int select_before;
   unsigned select_serial = 0;

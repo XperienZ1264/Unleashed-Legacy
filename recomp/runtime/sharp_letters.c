@@ -29,7 +29,7 @@ static int turned_off(void) {
 }
 static int wanted(void) { return !turned_off() && video_settings_modern(); }
 static uint32_t times_now(void) {  // The Wii's picture is 480 lines, and a third wider than its pixels in 16:9.
-  const int high = video_settings_area_height();
+  const int high = video_settings_menu_lines();
   return high <= 720 ? 2 : high <= 1080 ? 3 : high <= 1440 ? 4 : 6;
 }
 
