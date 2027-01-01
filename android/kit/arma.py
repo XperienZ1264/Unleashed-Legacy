@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-CHANGES = 25  # Los juegos de cambios del port que informa emit.py, como en release/title_build.py.
+CHANGES = 26  # Los juegos de cambios del port que informa emit.py, como en release/title_build.py.
 
 
 def main():

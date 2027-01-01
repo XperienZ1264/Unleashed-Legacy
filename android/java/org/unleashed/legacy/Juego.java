@@ -16,6 +16,14 @@ public final class Juego extends SDLActivity {
     // Si se muestran (1), cuanto (2 bits) y con que simbolos (3 bits).
     static native int estado();
 
+    // La fila "Informe de errores" de las opciones (options_menu.c). La pantalla es de la app publica; la de pruebas no la tiene.
+    private static final int INFORME = COMMAND_USER;
+    @Override protected boolean onUnhandledMessage(int command, Object param) {
+        if (command != INFORME) return super.onUnhandledMessage(command, param);
+        try { startActivity(new android.content.Intent().setClassName(this, "org.unleashed.legacy.Informe")); } catch (android.content.ActivityNotFoundException e) { android.util.Log.w("unleashed", "sin informe"); }
+        return true;
+    }
+
     @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
 
     @Override protected SDLSurface createSDLSurface(Context context) { return new Pantalla(context); }

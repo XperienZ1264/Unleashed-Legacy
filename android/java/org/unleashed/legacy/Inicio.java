@@ -26,12 +26,17 @@ public final class Inicio extends Activity {
     private final Handler reloj = new Handler(Looper.getMainLooper());
     private TextView texto, detalle;
     private ProgressBar barra;
-    private Button boton;
+    private Button boton, informe;
     private boolean mirando;
 
     @Override protected void onCreate(Bundle antes) {
         super.onCreate(antes);
-        if (Armado.instalado(this)) { juega(); return; }
+        Informe.acceso(this);
+        boolean cierre = Informe.huboCierre(this);
+        if (Armado.instalado(this)) {
+            if (cierre) { startActivity(new Intent(this, Informe.class).putExtra(Informe.CIERRE, true)); finish(); } else juega();
+            return;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int p = (int) (getResources().getDisplayMetrics().density * 16);
         LinearLayout todo = new LinearLayout(this);
@@ -42,29 +47,24 @@ public final class Inicio extends Activity {
         dibujo.setImageResource(getResources().getIdentifier("anillo", "drawable", getPackageName()));
         if (getResources().getIdentifier("anillo", "drawable", getPackageName()) == 0) dibujo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
         todo.addView(dibujo, new LinearLayout.LayoutParams(p * 6, p * 6));
-        todo.addView(letra("UNLEASHED LEGACY", 24, Color.WHITE, true));
-        texto = letra("", 16, 0xffd5def5, false);
+        todo.addView(letra(this, "UNLEASHED LEGACY", 24, Color.WHITE, true));
+        texto = letra(this, "", 16, 0xffd5def5, false);
         todo.addView(texto);
         barra = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         barra.setMax(1000);
         LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(p * 26, p / 2);
         b.topMargin = p;
         todo.addView(barra, b);
-        detalle = letra("", 14, 0xff9fb0d8, false);
+        detalle = letra(this, "", 14, 0xff9fb0d8, false);
         todo.addView(detalle);
-        boton = new Button(this);
-        boton.setTextSize(16);
-        boton.setTextColor(0xff101c40);
-        boton.setTypeface(Typeface.DEFAULT_BOLD);
-        boton.setAllCaps(false);
-        GradientDrawable fondo = new GradientDrawable();
-        fondo.setColor(0xffffc233);
-        fondo.setCornerRadius(p * 2);
-        boton.setBackground(fondo);
-        boton.setPadding(p * 2, p / 2, p * 2, p / 2);
+        boton = boton(this);
         LinearLayout.LayoutParams d = new LinearLayout.LayoutParams(-2, -2);
         d.topMargin = p;
         todo.addView(boton, d);
+        informe = boton(this);
+        informe.setText(Palabras.di("report"));
+        informe.setOnClickListener(v -> startActivity(new Intent(this, Informe.class)));
+        todo.addView(informe, d);
         ScrollView marco = new ScrollView(this);
         marco.setFillViewport(true);
         marco.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xff1a2c66, 0xff0a1230}));
@@ -72,14 +72,29 @@ public final class Inicio extends Activity {
         setContentView(marco);
     }
 
-    private TextView letra(String que, int grande, int color, boolean gruesa) {
-        TextView t = new TextView(this);
+    static Button boton(android.content.Context c) {
+        int p = (int) (c.getResources().getDisplayMetrics().density * 16);
+        Button b = new Button(c);
+        b.setTextSize(16);
+        b.setTextColor(0xff101c40);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setAllCaps(false);
+        GradientDrawable fondo = new GradientDrawable();
+        fondo.setColor(0xffffc233);
+        fondo.setCornerRadius(p * 2);
+        b.setBackground(fondo);
+        b.setPadding(p * 2, p / 2, p * 2, p / 2);
+        return b;
+    }
+
+    static TextView letra(android.content.Context c, String que, int grande, int color, boolean gruesa) {
+        TextView t = new TextView(c);
         t.setText(que);
         t.setTextSize(grande);
         t.setTextColor(color);
         t.setGravity(Gravity.CENTER);
         if (gruesa) t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, (int) (getResources().getDisplayMetrics().density * 8), 0, 0);
+        t.setPadding(0, (int) (c.getResources().getDisplayMetrics().density * 8), 0, 0);
         return t;
     }
 
@@ -109,6 +124,7 @@ public final class Inicio extends Activity {
             boton.setText(Palabras.di(hay ? "go_on" : "choose"));
             boton.setOnClickListener(v -> { if (hay) empieza(); else elige(); });
         }
+        informe.setVisibility(!va && Armado.mal != null ? View.VISIBLE : View.GONE);  // Solo si algo fallo.
         if (va) detalle.setTextColor(0xff9fb0d8);
         reloj.postDelayed(this::mira, 400);
     }

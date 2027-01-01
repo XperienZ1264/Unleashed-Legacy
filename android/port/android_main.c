@@ -22,6 +22,19 @@ static void language(void) {
   setenv("WII_RECOMP_LANGUAGE", (char[]){(char)('0' + chosen), 0}, 1);
 }
 
+// Quedan los registros de las ultimas cinco sesiones, contando la que empieza; el mas viejo se pierde.
+// Tras un cierre lo primero que se hace es volver a abrir el juego, y ese registro es el que hace falta.
+static void keep_logs(void) {
+  enum { SESSIONS = 5 };
+  char from[32], to[32];
+  for (int i = SESSIONS; i > 1; i--) {
+    snprintf(to, sizeof to, "registro-%d.txt", i);
+    if (i > 2) snprintf(from, sizeof from, "registro-%d.txt", i - 1);
+    else snprintf(from, sizeof from, "registro.txt");
+    rename(from, to);
+  }
+}
+
 int SDL_main(int count, char **arguments) {
   const char *files = SDL_GetAndroidExternalStoragePath(), *own = SDL_GetAndroidInternalStoragePath();
   char path[1024], program[1024], disc[1024];
@@ -30,6 +43,7 @@ int SDL_main(int count, char **arguments) {
 #endif
   if (!files || !own) return 1;
   chdir(files);
+  keep_logs();
   snprintf(path, sizeof path, "%s/registro.txt", files);
   int log = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0660);
   if (log >= 0) dup2(log, 2), dup2(log, 1), close(log);

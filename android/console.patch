@@ -19,20 +19,24 @@ index 183a1d6..befa0ce 100644
  }
  
 diff --git a/recomp/runtime/debug.c b/recomp/runtime/debug.c
-index 334c657..5e060c6 100644
+index 334c657..eb4dc19 100644
 --- a/recomp/runtime/debug.c
 +++ b/recomp/runtime/debug.c
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,13 @@
  #include <unistd.h>
  #endif
  
 +#ifdef __ANDROID__
++#if defined(__ANDROID__) && defined(NO_DEVELOPER_TOOLS)
++#include <time.h>
++#include "options_state.h"
++#endif
 +#include "velocidad.h"
 +#endif
  #include "audio.h"
  #include "cpu.h"
  #include "debug.h"
-@@ -322,6 +325,9 @@ void stage_frame(float gap_ms) {
+@@ -322,10 +329,32 @@ void stage_frame(float gap_ms) {
    // whose pictures come from more than one.
    else if (frame_log == 3) fprintf(stderr, "frame %.2f thread %08x\n", (double)gap_ms, rd32(CURRENT_THREAD));
    else if (frame_log) fprintf(stderr, "frame %.2f\n", (double)gap_ms);
@@ -42,8 +46,121 @@ index 334c657..5e060c6 100644
    static long switches_before;
    struct rusage usage;
    getrusage(RUSAGE_SELF, &usage);
+-  if (gap_ms > 20) {
++  int slow = gap_ms > 20;
++#if defined(__ANDROID__) && defined(NO_DEVELOPER_TOOLS)
++  // Players keep these logs (android_main.c). At 30 frames a second every one takes over 20 ms, so slow is
++  // a fifth over what was asked, and one line a second says it, with how many there were.
++  static int untold;
++  static float worst;
++  static time_t told_at;
++  slow = gap_ms > 1200.0f / (float)options_state.frame_rate;
++  if (slow) {
++    time_t now = time(0);
++    if (gap_ms > worst) worst = gap_ms;
++    untold++;
++    if (now == told_at) slow = 0;
++    else {
++      if (untold > 1) fprintf(stderr, "slow frames: %d since the last line, the longest %.1f ms\n", untold, (double)worst);
++      told_at = now, untold = 0, worst = 0;
++    }
++  }
++#endif
++  if (slow) {
+     double ms = 1 / 60750.0;
+     fprintf(stderr, "slow frame %.1f ms: stream %.1f, present %.1f, disc %.1f, audio %.1f, idle %.1f (longest %.1f), preempted %ld, "
+             "waited for graphics %.1f (%u peeks, %u pokes, %u box reads, %u copies touched)\n",
+diff --git a/recomp/runtime/gx_fifo.c b/recomp/runtime/gx_fifo.c
+index 66ed782..3fe550d 100644
+--- a/recomp/runtime/gx_fifo.c
++++ b/recomp/runtime/gx_fifo.c
+@@ -35,6 +35,7 @@
+ #include "hardware.h"
+ #include "memory_watch.h"
+ #include "savestate.h"
++#include "video_menu.h"
+ 
+ enum {
+   COMMAND_NOP = 0x00, COMMAND_CP = 0x08, COMMAND_XF = 0x10, COMMAND_XF_INDEXED_A = 0x20,
+@@ -94,8 +95,11 @@ void gx_xf_note(uint32_t address, uint32_t count) {
+ 
+ static uint8_t stream[STREAM_BYTES];
+ static uint32_t stream_used;
+-static uint8_t burst[BURST_BYTES];
+-static uint32_t burst_used;
++// Hardware.c fills it too, for the writes that leave it part full, and sends it by gx_pipe_send.
++#define burst gx_pipe_burst
++#define burst_used gx_pipe_used
++__attribute__((visibility("hidden"))) uint8_t burst[BURST_BYTES];
++__attribute__((visibility("hidden"))) uint32_t burst_used;
+ static uint32_t pe_enabled;
+ // The token's value and the signals' status are set by the game's thread, and with a
+ // BP_TOKEN_NOW also by the commands thread, which reads the status to do it.
+@@ -310,6 +314,19 @@ static void load_indexed(int command, uint32_t value) {
+   gx_xf_note(address, count);
+ }
+ 
++// Sonic Unleashed draws the scenery again, upside down, in the picture's first quarter, copies it
++// and lays it on the water: up to four draws of every ten in a stage by the sea. Left out, as the
++// options can ask, the water keeps its own color. Nothing else the game draws is cut to that quarter.
++// And a character as its light sees it, in a square of 256 there, which it lays on the ground as its
++// shadow: left out, the square stays as it was cleared, which is no shadow.
++enum { REFLECTION_ACROSS = 320, REFLECTION_DOWN = 240 };
++static int draws_cut_to(uint32_t across, uint32_t down) {
++  enum { BP_CUT_FIRST = 0x20, BP_CUT_LAST = 0x21, BP_CUT_OFFSET = 0x59, MASK = 0x7ff };
++  uint32_t first = gx.bp[BP_CUT_FIRST], last = gx.bp[BP_CUT_LAST], offset = gx.bp[BP_CUT_OFFSET];
++  uint32_t x = (offset & 0x3ff) * 2, y = ((offset >> 10) & 0x3ff) * 2;
++  return ((first >> 12) & MASK) == x && (first & MASK) == y && ((last >> 12) & MASK) + 1 == x + across && (last & MASK) + 1 == y + down;
++}
++
+ // Parses one command, returns its bytes, or 0 if it isn't all here yet.
+ static uint32_t parse_command(const uint8_t *p, uint32_t left) {
+   int command = p[0];
+@@ -366,6 +383,8 @@ static uint32_t parse_command(const uint8_t *p, uint32_t left) {
+     if (count <= MAX_VERTICES) {
+       gx_stats.draws++;
+       gx_vertex_format = format;
++      if (!video_settings_reflections() && draws_cut_to(REFLECTION_ACROSS, REFLECTION_DOWN)) return bytes;
++      if (!video_settings_shadows() && draws_cut_to(GX_SHADOW_SQUARE, GX_SHADOW_SQUARE)) return bytes;
+       if (gx_draw_wanted(primitive, count)) {
+         Vertex *room = gx_draw_reserve(count);
+         gx_draw(primitive, gx_called_list.start ? gx_read_list_vertices(p + 3, format, count, room) : gx_read_vertices(p + 3, format, count, room));
+@@ -421,7 +440,11 @@ static int threaded = -1;
+ static uint64_t ring_added;  // Every byte handed to the commands thread, for the stream report.
+ #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+ #define RING_BYTES (16u * 1024u * 1024u)
++#ifdef __ANDROID__
++#define EMPTY_TURNS_BEFORE_SLEEP 20  // Each is a call to the kernel: 200 were a tenth of this thread's work on a phone.
++#else
+ #define EMPTY_TURNS_BEFORE_SLEEP 200
++#endif
+ #define EMPTY_SLEEP_NANOSECONDS 50000
+ static uint8_t *ring;
+ // Each on a cache line of its own: the game's thread writes one for every 32 bytes and the
+@@ -674,7 +697,11 @@ static void ring_add(const uint8_t *bytes, uint32_t count) {
+   else memcpy(ring + (written & (RING_BYTES - 1)), bytes, count);
+   ring_added += count;
+   atomic_store_explicit(&ring_written, written + count, memory_order_release);
+-#ifdef WAKES_FOR_COMMANDS
++#ifdef __ANDROID__
++  // Without the two ordered stores, which an Arm processor waits for, at every 32 bytes. Seeing the
++  // thread awake a moment too late only leaves it its short sleep.
++  if (atomic_load_explicit(&idle_asleep, memory_order_relaxed)) wake_idle();
++#elif defined(WAKES_FOR_COMMANDS)
+   wake_idle();
+ #endif
+ }
+@@ -827,6 +854,8 @@ static void send_burst(void) {
+   if ((fifo_flags & CP_STATUS_OVERFLOW) && (cpu.msr & MSR_INTERRUPTS)) poll_interrupts();
+ }
+ 
++__attribute__((visibility("hidden"))) void gx_pipe_send(void) { burst_used = 0; send_burst(); }
++
+ static void feed_stream(uint32_t value, int bytes) {
+   if (gx_efb_pokes_waiting) gx_efb_send_pokes();
+   if (burst_used + (uint32_t)bytes <= BURST_BYTES) {  // As it nearly always does: the value whole, high byte first.
 diff --git a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
-index fb102ce..a611f41 100644
+index fb102ce..eba4bcb 100644
 --- a/recomp/runtime/gx_vulkan.c
 +++ b/recomp/runtime/gx_vulkan.c
 @@ -156,6 +156,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
@@ -59,7 +176,89 @@ index fb102ce..a611f41 100644
  static void window_prepare(void) { glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); }
  
  static void window_ready(struct GLFWwindow *window) { vk_create_instance_and_surface(window); }
-@@ -1930,7 +1936,7 @@ static void to_display(uint32_t image) {
+@@ -273,7 +279,14 @@ static void create_render_passes(VkRenderPass *passes, VkFormat format, int coun
+   };
+   VkAttachmentReference color = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, depth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+   VkSubpassDescription subpass = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthStencilAttachment = &depth};
+-  VkRenderPassCreateInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 2, .pAttachments = attachments, .subpassCount = 1, .pSubpasses = &subpass};
++  // A pass draws over what the one before left in the same picture, so it waits for that to be
++  // written. Nothing else says so, as the layouts stay the same.
++  VkSubpassDependency after = {.srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0,
++                               .srcStageMask = COLOR_ATTACHMENT_STAGE | DEPTH_ATTACHMENT_STAGE, .dstStageMask = COLOR_ATTACHMENT_STAGE | DEPTH_ATTACHMENT_STAGE,
++                               .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
++                               .dstAccessMask = COLOR_ATTACHMENT_ACCESS | DEPTH_ATTACHMENT_ACCESS};
++  VkRenderPassCreateInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 2, .pAttachments = attachments, .subpassCount = 1, .pSubpasses = &subpass,
++                                 .dependencyCount = 1, .pDependencies = &after};
+   for (int kind = 0; kind < 8; kind++) {
+     attachments[1].storeOp = kind & DROPS_DEPTH ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+     attachments[0].loadOp = kind & CLEARS_COLOR ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+@@ -797,18 +810,40 @@ static VkRect2D rectangle_union(const VkRect2D *a, const VkRect2D *b) {
+ // A tile-based chip loads and stores everything in a pass's area, so a pass covers only
+ // what it draws. It starts with the first draw's rectangle, and a later draw outside
+ // that reopens it wider, which keeps every pixel but costs one more pass.
++//
++// A clear waiting in a smaller part of the picture is made inside the pass, not by a pass of
++// its own with nothing drawn in it, which costs a tile-based chip a store and a load. Sonic
++// Unleashed clears a quarter of the picture that way before every frame's scene, and on a
++// Mali-G57 that quarter was reported black, over the scene and the counters alike.
++// WII_RECOMP_CLEARS_APART=1 gives each its own pass, as before, to compare.
++static int clears_apart(void) {
++  static int apart = -1;
++  if (apart < 0) apart = getenv("WII_RECOMP_CLEARS_APART") != 0;
++  return apart;
++}
++
+ static void begin_pass(const VkRect2D *area) {
++  int inside = 0;  // What a clear made inside the pass clears.
+   closeup_pause();
+   if (pass_open && rectangle_holds(&pass_area, area)) return;
+   // Work below the picture can't touch a clear waiting in it, which can go on waiting.
+   int apart = area->offset.y >= (int64_t)waiting_clear.area.offset.y + waiting_clear.area.extent.height;
+   if (!pass_open && waiting_clear.kind && !apart) {
+-    int fits = rectangle_holds(&waiting_clear.area, area);
+-    start_pass_with_clear();
+-    if (fits) return;
++    if (rectangle_holds(&waiting_clear.area, area) || clears_apart()) {
++      int fits = rectangle_holds(&waiting_clear.area, area);
++      start_pass_with_clear();
++      if (fits) return;
++    } else {
++      inside = waiting_clear.kind;
++      waiting_clear.kind = 0;
++    }
+   }
+   depth_use.read_depth = depth_use.saw_depth_clear = 0;
+   VkRect2D wanted = *area;
++  if (inside) {
++    wanted = rectangle_union(&waiting_clear.area, area);
++    if (inside & CLEARS_DEPTH) next_work_uses_depth = 1;
++  }
+   if (pass_open) {
+     // Below the picture is apart from it, and joining them would reload the whole picture.
+     int apart = area->offset.y >= (int64_t)pass_area.offset.y + pass_area.extent.height;
+@@ -819,7 +854,7 @@ static void begin_pass(const VkRect2D *area) {
+   pass_opening(0, &wanted);
+   int depthless = depthless_pass_wanted(), learned = depthless ? CLEARS_DEPTH | DROPS_DEPTH : pass_kind_learned();
+   // Whatever the picture held here is about to be drawn over, so it needn't be loaded.
+-  if (next_work_covers && !side.on) learned |= CLEARS_COLOR;
++  if (next_work_covers && !side.on && rectangle_holds(area, &wanted)) learned |= CLEARS_COLOR;
+   VkClearValue values[2] = {{.color = {{0, 0, 0, 0}}}, {.depthStencil = {depthless ? 1.0f : depth_use.clear_depth, 0}}};
+   VkRenderPassBeginInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = render_passes[learned], .framebuffer = framebuffer_for(0, depthless),
+                                 .renderArea = wanted, .clearValueCount = 2, .pClearValues = values};
+@@ -830,6 +865,12 @@ static void begin_pass(const VkRect2D *area) {
+   pass_open = 1;
+   pass_area = wanted;
+   gx_stats.passes++;
++  if (!inside || !waiting_clear.area.extent.width || !waiting_clear.area.extent.height) return;
++  VkClearAttachment parts[2];
++  uint32_t count = 0;
++  if (inside & CLEARS_COLOR) parts[count++] = (VkClearAttachment){VK_IMAGE_ASPECT_COLOR_BIT, 0, waiting_clear.values[0]};
++  if (inside & CLEARS_DEPTH) parts[count++] = (VkClearAttachment){VK_IMAGE_ASPECT_DEPTH_BIT, 0, waiting_clear.values[1]};
++  vkCmdClearAttachments(vk.frame->draw, count, parts, 1, &(VkClearRect){waiting_clear.area, 0, 1});
+ }
+ 
+ // Sends the pass so far to the card without waiting, and goes on in the next set of
+@@ -1930,7 +1971,7 @@ static void to_display(uint32_t image) {
    TIMELINE_BEGIN("to the display");
    VkResult presented = vkQueuePresentKHR(vk.queue, &info);
    TIMELINE_END("to the display");
@@ -68,7 +267,7 @@ index fb102ce..a611f41 100644
  }
  
  static void show_between(uint64_t when) {
-@@ -2102,6 +2108,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
+@@ -2102,6 +2143,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
  }
  
  static void present(const GxRectangle *from) {
@@ -79,7 +278,7 @@ index fb102ce..a611f41 100644
    closeup_give_up("the picture was shown");
    // Until the window appears (window.c), pictures only count their draws and aren't shown:
    // the window is hidden, and showing them would hold the game to the display's pace.
-@@ -2169,7 +2179,7 @@ static void present(const GxRectangle *from) {
+@@ -2169,7 +2214,7 @@ static void present(const GxRectangle *from) {
    VkResult acquired = vk.swapchain && !unshown ? vkAcquireNextImageKHR(vk.device, vk.swapchain, ACQUIRE_TIMEOUT_NS, frame->image_ready, VK_NULL_HANDLE, &image_index) : VK_NOT_READY;
    TIMELINE_END("window picture");
    int showing = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
@@ -89,7 +288,7 @@ index fb102ce..a611f41 100644
      vk_window_test_stall(frame->draw);
      blit_to_window(frame->draw, image_index, from);
 diff --git a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
-index 119cd95..fe75025 100644
+index 119cd95..368cc68 100644
 --- a/recomp/runtime/gx_vulkan_device.c
 +++ b/recomp/runtime/gx_vulkan_device.c
 @@ -4,6 +4,9 @@
@@ -102,7 +301,16 @@ index 119cd95..fe75025 100644
  #include "video_menu.h"
  
  #include <GLFW/glfw3.h>
-@@ -599,12 +602,38 @@ int vk_swapchain_matches_window(void) {
+@@ -158,6 +161,8 @@ static void choose_physical_device(void) {
+   if (!vk.physical) { fprintf(stderr, "stop: no suitable graphics card for Vulkan\n"); exit(10); }
+   vk.limits = chosen_properties.limits;
+   fprintf(stderr, "vulkan: %s\n", chosen_properties.deviceName);
++  fprintf(stderr, "vulkan: maker %x, device %x, driver %x, Vulkan %u.%u.%u\n", chosen_properties.vendorID, chosen_properties.deviceID, chosen_properties.driverVersion,
++          VK_VERSION_MAJOR(chosen_properties.apiVersion), VK_VERSION_MINOR(chosen_properties.apiVersion), VK_VERSION_PATCH(chosen_properties.apiVersion));
+   if (best == 2) fprintf(stderr, "vulkan: only Microsoft's Vulkan through Direct3D 12 is here, which may stop in the first stage: install the graphics card's own driver\n");
+ }
+ 
+@@ -599,12 +604,38 @@ int vk_swapchain_matches_window(void) {
    return !width || !height || (vk.swap_window_width == width && vk.swap_window_height == height);
  }
  
@@ -141,7 +349,7 @@ index 119cd95..fe75025 100644
    int width, height;
    window_size(&width, &height);
    VkExtent2D extent = capabilities.currentExtent;
-@@ -620,10 +649,24 @@ void vk_create_swapchain(void) {
+@@ -620,10 +651,24 @@ void vk_create_swapchain(void) {
    VkSwapchainCreateInfoKHR info = {
      .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = vk.surface, .minImageCount = images,
      .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent, .imageArrayLayers = 1,
@@ -167,7 +375,7 @@ index 119cd95..fe75025 100644
    for (uint32_t i = 0; i < vk.swap_count; i++) vkDestroySemaphore(vk.device, vk.swap_done[i], 0);
    if (old) vkDestroySwapchainKHR(vk.device, old, 0);
    vk.swap_extent = extent;
-@@ -669,6 +712,32 @@ VkDescriptorSet vk_texture_set(Frame *frame) {
+@@ -669,6 +714,32 @@ VkDescriptorSet vk_texture_set(Frame *frame) {
  }
  
  // Waits for this frame's last turn on the card, then readies it for another.
@@ -200,7 +408,7 @@ index 119cd95..fe75025 100644
  void vk_frame_begin(Frame *frame) {
    if (frame->submitted) {
      TIMELINE_BEGIN("waiting for the chip");
-@@ -676,6 +745,7 @@ void vk_frame_begin(Frame *frame) {
+@@ -676,6 +747,7 @@ void vk_frame_begin(Frame *frame) {
      TIMELINE_END("waiting for the chip");
      vk_check(vkResetFences(vk.device, 1, &frame->fence), "resetting a fence");
      frame->submitted = 0;
@@ -208,7 +416,7 @@ index 119cd95..fe75025 100644
    }
    frame->turns++;
    for (int i = 0; i < frame->retired_count; i++) {
-@@ -693,6 +763,7 @@ void vk_frame_begin(Frame *frame) {
+@@ -693,6 +765,7 @@ void vk_frame_begin(Frame *frame) {
    vk_check(vkResetCommandPool(vk.device, frame->pool, 0), "resetting commands");
    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
    vk_check(vkBeginCommandBuffer(frame->draw, &begin), "starting commands");
@@ -216,7 +424,7 @@ index 119cd95..fe75025 100644
    vk.frame = frame;
  }
  
-@@ -703,6 +774,10 @@ void vk_frame_submit(Frame *frame, VkSemaphore wait, VkSemaphore signal) {
+@@ -703,6 +776,10 @@ void vk_frame_submit(Frame *frame, VkSemaphore wait, VkSemaphore signal) {
      vk_check(vkEndCommandBuffer(frame->upload), "finishing commands");
      buffers[count++] = frame->upload;
    }
@@ -227,6 +435,75 @@ index 119cd95..fe75025 100644
    vk_check(vkEndCommandBuffer(frame->draw), "finishing commands");
    buffers[count++] = frame->draw;
    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+diff --git a/recomp/runtime/gx_vulkan_pipeline.c b/recomp/runtime/gx_vulkan_pipeline.c
+index ea80af3..1e7344d 100644
+--- a/recomp/runtime/gx_vulkan_pipeline.c
++++ b/recomp/runtime/gx_vulkan_pipeline.c
+@@ -736,6 +736,15 @@ static int build_many(PipelineKey *keys, int count, int write_down) {
+   long cores = sysconf(_SC_NPROCESSORS_ONLN);
+   int workers = cores < 1 ? 1 : cores > MOST_WORKERS ? MOST_WORKERS : (int)cores;
+   if (workers > wanted) workers = wanted;
++#ifdef __ANDROID__
++  // Qualcomm's driver (Adreno 840, 8034a013) isn't safe to ask for pipelines on several threads: one
++  // that loses the processor halfway comes back to find what it was using gone, and the program ends.
++  // With the phone busy that was about one start in five. A copy of the cache for each thread, or a
++  // first pipeline alone, didn't help. One at a time there; other makers' drivers keep their threads.
++  VkPhysicalDeviceProperties about;
++  vkGetPhysicalDeviceProperties(vk.physical, &about);
++  if (about.vendorID == 0x5143) workers = 1;
++#endif
+   pthread_t threads[MOST_WORKERS];
+   for (int i = 0; i < workers; i++) pthread_create(&threads[i], 0, build_batch, 0);
+   for (int i = 0; i < workers; i++) pthread_join(threads[i], 0);
+diff --git a/recomp/runtime/hardware.c b/recomp/runtime/hardware.c
+index 5e78994..120ecb3 100644
+--- a/recomp/runtime/hardware.c
++++ b/recomp/runtime/hardware.c
+@@ -350,10 +350,26 @@ uint32_t hw_read(uint32_t address, int bytes) {
+   return value;
+ }
+ 
++extern __attribute__((visibility("hidden"))) uint8_t gx_pipe_burst[32];
++extern __attribute__((visibility("hidden"))) uint32_t gx_pipe_used;
++extern __attribute__((visibility("hidden"))) void gx_pipe_send(void);
++
+ void hw_write(uint32_t address, uint32_t value, int bytes) {
+   // Commands for the graphics chip, a store at a time: straight to the pipe.
+   if (address - GRAPHICS_PIPE < GRAPHICS_PIPE_BYTES) {
+     if (!seen[offset_of(address)]) first_touch("write", address, value);
++    // Nearly every one leaves the pipe's 32 bytes part full or just full: done here, as a frame has
++    // tens of thousands. The rest is graphics_pipe_write's.
++    uint32_t used = gx_pipe_used;
++    if (used + (uint32_t)bytes <= 32 && !gx_efb_pokes_waiting) {
++      uint8_t *at = gx_pipe_burst + used;
++      if (bytes == 4) value = __builtin_bswap32(value), memcpy(at, &value, 4);
++      else if (bytes == 2) { uint16_t half = __builtin_bswap16((uint16_t)value); memcpy(at, &half, 2); }
++      else if (bytes == 1) *at = (uint8_t)value;
++      else { graphics_pipe_write(value, bytes); return; }
++      if ((gx_pipe_used = used + (uint32_t)bytes) == 32) gx_pipe_send();
++      return;
++    }
+     graphics_pipe_write(value, bytes);
+     return;
+   }
+diff --git a/recomp/runtime/interrupts.c b/recomp/runtime/interrupts.c
+index 5d5daa6..0cf8687 100644
+--- a/recomp/runtime/interrupts.c
++++ b/recomp/runtime/interrupts.c
+@@ -272,8 +272,13 @@ void idle_wait(void) {
+ // fraction of that, as they nearly always do on Windows 11. One sleep that ends late
+ // brings the two milliseconds back at once, and each on time takes a little off.
+ void rest_until_due(void) {
++#ifdef __ANDROID__  // A third to a half as long: looking was a sixteenth of the game's thread on a phone, in heat and battery too.
++  static const uint64_t MOST_WATCHED = TIME_BASE_HZ / 1000, LEAST_WATCHED = TIME_BASE_HZ / 3000, LEAST_TICKS = TIME_BASE_HZ / 10000;
++  static uint64_t watched = TIME_BASE_HZ / 1000;
++#else
+   static const uint64_t MOST_WATCHED = TIME_BASE_HZ / 500, LEAST_WATCHED = TIME_BASE_HZ / 1000, LEAST_TICKS = TIME_BASE_HZ / 10000;
+   static uint64_t watched = TIME_BASE_HZ / 500;
++#endif
+   static int spin = -1;
+   if (spin < 0) spin = getenv("WII_RECOMP_IDLE_SPIN") != 0;
+   if (spin || !(cpu.msr & INTERRUPTS_ENABLED) || something_due()) return;
 diff --git a/recomp/runtime/letter_shapes.c b/recomp/runtime/letter_shapes.c
 index 705a09c..cd855a9 100644
 --- a/recomp/runtime/letter_shapes.c
@@ -298,36 +575,37 @@ index fdb4361..1b6e4a9 100644
  typedef enum {
    MAP_REGIONS, MAP_STAGES, MAP_DETAIL, MAP_SUMMARY, MAP_ALL, MAP_ACTS, MAP_MISSIONS, MAP_MISSION, MAP_BOSS, MAP_ACT, MAP_RANK, MAP_RECORD, MAP_NO_RECORD, MAP_MEDALS, MAP_WITH_SONIC, MAP_WITH_WEREHOG,
 diff --git a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
-index f0e9892..cd0ff0d 100644
+index f0e9892..363a032 100644
 --- a/recomp/runtime/options_menu.c
 +++ b/recomp/runtime/options_menu.c
-@@ -29,6 +29,9 @@
+@@ -29,6 +29,10 @@
  #include "savestate.h"
  #include "timeline.h"
  #include "window_options.h"
 +#ifdef __ANDROID__
 +#include "velocidad.h"
++#include <SDL3/SDL_system.h>
 +#endif
  
  #define state options_state
  
-@@ -39,6 +42,15 @@ enum { TABS = 4, NO_ROW = -1 };
+@@ -39,6 +43,15 @@ enum { TABS = 4, NO_ROW = -1 };
  // The screen is gone once the title misses calling for this long.
  static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS = 300000000ull, MAP_LEAVE_NS = 180000000ull, MAP_BUSY_NS = 3000000000ull, REPEAT_AFTER_NS = 380000000ull, REPEAT_NS = 90000000ull;
  
 +#ifdef __ANDROID__  // With no window, no other screen and no keyboard to set.
 +static const OptionRow tab_rows[TABS][24] = {
-+  {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
++  {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, ROW_REPORT, OPTION_ROWS},
 +  {HEAD_PAD, ROW_TOUCH, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
 +  {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
 +  {ROW_PRESET, HEAD_SCREEN, ROW_FPS, ROW_SPEED, ROW_SCALE, ROW_ASPECT, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
-+   ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
++   ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_REFLECTIONS, ROW_FILMS, OPTION_ROWS},
 +};
 +#else
  static const OptionRow tab_rows[TABS][24] = {
    {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
    {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
-@@ -46,6 +58,7 @@ static const OptionRow tab_rows[TABS][24] = {
+@@ -46,6 +59,7 @@ static const OptionRow tab_rows[TABS][24] = {
    {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
     ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
  };
@@ -335,7 +613,7 @@ index f0e9892..cd0ff0d 100644
  static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
  enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 48 };
  
-@@ -131,14 +144,23 @@ static const struct { int style, older; const char *name; } icon_sets[] = {
+@@ -131,14 +145,23 @@ static const struct { int style, older; const char *name; } icon_sets[] = {
    {PAD_ICONS_XBOX, 0, "XBOX"}, {PAD_ICONS_PLAYSTATION, 0, "PLAYSTATION 5"}, {PAD_ICONS_PLAYSTATION, 1, "PLAYSTATION 4"},
    {PAD_ICONS_SWITCH, 0, "NINTENDO PRO"}, {PAD_ICONS_SWITCH, 1, "WII CLASSIC"}, {PAD_ICONS_KEYBOARD, 0, 0},
  };
@@ -360,13 +638,14 @@ index f0e9892..cd0ff0d 100644
  static int format_place(void) {
    for (int i = 0; i < FORMATS; i++) if (formats[i] == state.format) return i;
    return 0;
-@@ -195,7 +217,13 @@ static Value value_of(const Item *item) {
+@@ -195,7 +218,14 @@ static Value value_of(const Item *item) {
    case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
    case ROW_EFFECTS: v.level = state.effects * 10; break;
    case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
 +#ifdef __ANDROID__
-+  case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : say(state.preset == PRESET_BALANCED ? SAY_BALANCED : state.preset == PRESET_ULTRA ? SAY_QUALITY : SAY_PRESET_CUSTOM); break;
++  case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : say(state.preset == PRESET_LOW ? SAY_LOW : state.preset == PRESET_BALANCED ? SAY_BALANCED : state.preset == PRESET_ULTRA ? SAY_QUALITY : SAY_PRESET_CUSTOM); break;
 +  case ROW_SPEED: v.check = state.speed; break;
++  case ROW_REPORT: plain = "OK"; break;
 +  case ROW_TOUCH: snprintf(v.text, sizeof v.text, "%d%%", (int[]){30, 50, 80}[state.touch]); return v;
 +#else
    case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : state.preset == PRESET_ULTRA ? "ULTRA" : say(SAY_PRESET_CUSTOM); break;
@@ -374,11 +653,35 @@ index f0e9892..cd0ff0d 100644
    case ROW_WINDOW: {
      int width, height;
      if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
-@@ -343,15 +371,26 @@ static int change(OptionRow row, int step, int round) {
+@@ -217,9 +247,10 @@ static Value value_of(const Item *item) {
+   case ROW_ALPHA: v.check = state.samples && state.samples_alpha; break;
+   case ROW_SMOOTH: v.check = state.smooth; break;
+   case ROW_TEXTURES: if (state.textures) snprintf(v.text, sizeof v.text, "%dx", 1 << state.textures); else plain = say(SAY_ORIGINAL); break;
+-  case ROW_SHADOWS: if (state.shadows) snprintf(v.text, sizeof v.text, "%d", options_shadow_size(state.shadows)); else plain = say(SAY_ORIGINAL); break;
++  case ROW_SHADOWS: if (state.shadows < 0) plain = say(SAY_NO); else if (state.shadows) snprintf(v.text, sizeof v.text, "%d", options_shadow_size(state.shadows)); else plain = say(SAY_ORIGINAL); break;
+   case ROW_GI: plain = say(state.light ? SAY_BICUBIC : SAY_BILINEAR); break;
+   case ROW_BLUR: plain = say(state.blur && state.modern_sonic ? SAY_IMPROVED : SAY_ORIGINAL); break;
++  case ROW_REFLECTIONS: v.check = !state.no_reflections; break;
+   case ROW_FILMS: plain = say(state.films ? SAY_FILMS_IMPROVED : SAY_ORIGINAL); break;
+   case ROW_SHARPNESS: v.level = state.sharpness * 10; break;
+   case ROW_CONTRAST: snprintf(v.text, sizeof v.text, "%d%%", state.contrast * 10); break;
+@@ -324,7 +355,7 @@ static int change(OptionRow row, int step, int round) {
+     if ((to != 0) != surround) ask(OPTIONS_ASKS_CHANNELS + (to ? 2 : 1));
+     break;
+   }
+-  case ROW_PRESET:  // Shown in the order Wii, Ultra, the player's own.
++  case ROW_PRESET:  // Shown from the lightest to the heaviest, and then the player's own.
+     to = (state.preset + PRESETS - 1) % PRESETS;
+     if (!stepped(&to, step, 0, PRESETS - 1, round)) return 0;
+     options_preset_set((to + 1) % PRESETS);
+@@ -343,24 +374,39 @@ static int change(OptionRow row, int step, int round) {
    case ROW_SCALE: if (!change_scale(step, round)) return 0; break;
    case ROW_FULLSCREEN: state.fullscreen = !window_fullscreen(); window_request_fullscreen(state.fullscreen); break;
    case ROW_VSYNC: state.vsync = !state.vsync; options_vsync_changed(); break;
 +#ifdef __ANDROID__
++  case ROW_REPORT:
++    if (round) fprintf(stderr, "options: the player asks for a report\n"), SDL_SendAndroidMessage(0x8000, 0);  // Juego.java opens it over the game.
++    return round;
 +  case ROW_SPEED: velocidad_pedida = state.speed = !state.speed; break;
 +  case ROW_TOUCH: if (!stepped(&state.touch, step, 0, 2, round)) return 0; break;
 +  case ROW_FPS:  // One or the other, nothing in between.
@@ -402,42 +705,105 @@ index f0e9892..cd0ff0d 100644
      if (!stepped(&state.samples, step, 0, to, round)) return 0;
      gx_samples_wanted = 1 << state.samples;
      break;
-@@ -785,7 +824,7 @@ static int draw(void) {
+   case ROW_ALPHA: state.samples_alpha = !state.samples_alpha; gx_samples_alpha = state.samples_alpha; break;
+   case ROW_SMOOTH: state.smooth = !state.smooth; break;
+   case ROW_TEXTURES: if (!stepped(&state.textures, step, 0, MOST_TEXTURES, round)) return 0; break;
+-  case ROW_SHADOWS: if (!stepped(&state.shadows, step, 0, MOST_SHADOWS, round)) return 0; gx_copy_shadow_size(options_shadow_size(state.shadows)); break;
++  case ROW_SHADOWS: if (!stepped(&state.shadows, step, LEAST_SHADOWS, MOST_SHADOWS, round)) return 0; gx_copy_shadow_size(options_shadow_size(state.shadows)); break;
+   case ROW_GI: state.light = !state.light; gx_light_bicubic = state.light; break;
+   case ROW_BLUR: state.blur = !state.blur; break;
++  case ROW_REFLECTIONS: state.no_reflections = !state.no_reflections; break;
+   case ROW_FILMS: state.films = !state.films; gx_film_improved = state.films; break;
+   case ROW_SHARPNESS: if (!stepped(&state.sharpness, step, 0, 10, round)) return 0; break;
+   case ROW_CONTRAST: if (!stepped(&state.contrast, step, 5, 15, round)) return 0; break;
+@@ -370,7 +416,7 @@ static int change(OptionRow row, int step, int round) {
+   case ROW_COUNTER: state.counter = !state.counter; break;
+   case ROW_RESET:
+     if (!round) return 0;  // Only by pressing A.
+-    state.format = state.smooth = state.textures = state.sharpness = state.lines = state.shadows = state.samples = state.samples_alpha = state.light = 0;
++    state.format = state.smooth = state.textures = state.sharpness = state.lines = state.shadows = state.samples = state.samples_alpha = state.light = state.no_reflections = 0;
+     state.brightness = state.contrast = state.saturation = 10;
+     state.blur = state.films = gx_film_improved = 1;
+     gx_copy_shadow_size(0);
+@@ -477,7 +523,7 @@ static int mouse_uses(int accept) {
+   if (over == NO_ROW) return 1;  // On nothing: the press isn't the chosen row's.
+   *chosen() = over;
+   Area value = value_area(over - *top());
+-  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET)
++  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET && all[over].row != ROW_REPORT)
+     use(x < value.x + value.w / 2 ? -1 : 1, 0);
+   else use(0, 1);
+   return 1;
+@@ -675,7 +721,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+   Area r = right_panel();
+   float x = r.x + r.w / 2, y = r.y + 22 + 119, s = 1;
+   if (item->row == OPTION_ROWS) { draw_balloon(c, x, y, s, menu.listening == 1 ? "?" : v->text); return; }
+-  if (item->row <= ROW_SUBTITLES) { draw_balloon(c, x, y, s, item->row == ROW_SUBTITLES ? "ABC..." : v->text); return; }
++  if (item->row <= ROW_REPORT) { draw_balloon(c, x, y, s, item->row == ROW_SUBTITLES ? "ABC..." : v->text); return; }
+   if (item->row == ROW_ICONS) {
+     int width, height;
+     const uint8_t *picture = pad_pictures_of(pad_icons_set(pad_icons_style_now()), &width, &height);
+@@ -692,7 +738,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+     return;
+   }
+   float shape = item->row != ROW_ASPECT ? 0 : state.format == VIDEO_FORMAT_4_3 ? 4.0f / 3 : 16.0f / 9;
+-  int texts = v->check < 0 && item->row != ROW_RESET;
++  int texts = v->check < 0 && item->row != ROW_RESET && item->row != ROW_REPORT;
+   draw_screen(c, x, y - 4, s, item->row == ROW_COUNTER ? "60" : texts ? v->text : item->row == ROW_FULLSCREEN ? "[  ]" : 0, shape);
+ }
+ 
+@@ -785,7 +831,11 @@ static int draw(void) {
      draw_figure(c, item, &value);
      Area p = right_panel();
      float y = p.y + 296;
 -    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
-+    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : state.preset == PRESET_ULTRA ? SAY_PRESET_ULTRA_ABOUT : SAY_BALANCED_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
++    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(
++#ifdef __ANDROID__
++      state.preset == PRESET_LOW ? SAY_LOW_ABOUT :
++#endif
++      state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : state.preset == PRESET_ULTRA ? SAY_PRESET_ULTRA_ABOUT : SAY_BALANCED_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
      y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
      if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
      if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
 diff --git a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
-index f033d41..3c8d38c 100644
+index f033d41..bbd4c83 100644
 --- a/recomp/runtime/options_state.h
 +++ b/recomp/runtime/options_state.h
-@@ -6,13 +6,21 @@
+@@ -6,16 +6,24 @@
  #include "video_menu.h"
  
  // How finely shadows are drawn, by its step in the menu: 0 for the Wii's way, then 512 to 8192.
+-enum { MOST_SHADOWS = 5 };
+-static inline int options_shadow_size(int step) { return step ? 256 << step : 0; }
 +#ifdef __ANDROID__
-+enum { MOST_SHADOWS = 3 };  // Up to 2048: a phone's card.
++enum { LEAST_SHADOWS = -1, MOST_SHADOWS = 3 };  // From none at all.  // Up to 2048: a phone's card.
 +#else
- enum { MOST_SHADOWS = 5 };
++enum { LEAST_SHADOWS = 0, MOST_SHADOWS = 5 };
 +#endif
- static inline int options_shadow_size(int step) { return step ? 256 << step : 0; }
++static inline int options_shadow_size(int step) { return step > 0 ? 256 << step : 0; }
  
  enum { OPTIONS_LEAST_FPS = 30, OPTIONS_MOST_FPS = 60 };
  
  // What the ready-made graphics set, all together: the Wii's, the most there is, or the player's own.
 +#ifdef __ANDROID__
-+enum { PRESET_CUSTOM, PRESET_WII, PRESET_BALANCED, PRESET_ULTRA, PRESETS };
++enum { PRESET_CUSTOM, PRESET_LOW, PRESET_WII, PRESET_BALANCED, PRESET_ULTRA, PRESETS };
 +#else
  enum { PRESET_CUSTOM, PRESET_WII, PRESET_ULTRA, PRESETS };
 +#endif
  typedef struct {
    int frame_rate, scale_numerator, scale_denominator, scale_percent, format, smooth, sharpness, brightness, contrast, saturation, lines, textures, samples, samples_alpha,
-       light, shadows, blur, films;
-@@ -42,6 +50,10 @@ typedef struct {
+-      light, shadows, blur, films;
++      light, shadows, blur, films, no_reflections;
+ } OptionsLooks;
+ 
+ typedef struct {
+@@ -37,11 +45,16 @@ typedef struct {
+   int headphones;                          // 1 for the surround sound made for headphones (binaural.c), beside the game's own setting.
+   int battle_music;                        // 0 for the Werehog's common fights without their own music (game_sound.c).
+   int quick_ps2;                           // 1 for quick-time events that ask for the PlayStation 2 version's buttons (pad_ps2.c).
++  int no_reflections;                      // 1 to leave out what the water mirrors (video_settings_reflections).
+   int films;                               // 1 for the cutscenes' videos enlarged with more care (gx_film_improved).
+   // The picture as it goes to the window: its shape, and what gx_vulkan_post.c does to it.
    int format, smooth, sharpness, brightness, contrast, saturation, lines;  // In tenths; brightness, contrast and saturation leave it as it is at 10.
    int textures;                            // The least anisotropic filtering, as a power of two: 0 leaves the game's.
    int counter;
@@ -449,19 +815,23 @@ index f033d41..3c8d38c 100644
    int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
    int japanese_voices, no_subtitles;
 diff --git a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
-index 5b1825f..75eb34c 100644
+index 5b1825f..88007ee 100644
 --- a/recomp/runtime/options_words.c
 +++ b/recomp/runtime/options_words.c
-@@ -27,6 +27,8 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -27,6 +27,12 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wählt, welche Tasten das Spiel anzeigt. Bei Benutzung der Tastatur erscheinen deren Tasten von selbst.",
       "Sceglie quali tasti mostra il gioco. Usando la tastiera, compaiono da soli i suoi tasti.",
       "Elige qué botones muestra el juego. Al usar el teclado aparecen solas sus teclas."}},
++  [ROW_REPORT] = {{"エラーレポート", "Error Report", "Rapport d'erreur", "Fehlerbericht", "Segnalazione errori", "Informe de errores"},
++    {"画面の不具合や突然の終了を知らせるため、ログをダウンロードフォルダに保存します。", "Saves the game's logs in your downloads, to tell us of a graphics problem or a crash.",
++     "Enregistre les journaux dans vos téléchargements, pour nous signaler un problème.", "Speichert die Protokolle in den Downloads, um uns einen Fehler zu melden.",
++     "Salva i registri nei download, per segnalarci un problema.", "Guarda los registros en Descargas, para avisarnos de un error gráfico o un cierre."}},
 +  [ROW_TOUCH] = {{"タッチボタン", "Touch Buttons", "Boutons tactiles", "Touch-Tasten", "Tasti sullo schermo", "Botones táctiles"},
 +    {"画面のボタンの濃さです。コントローラーをつなぐと自動で消えます。", "How clearly the buttons on the screen are seen. They hide on their own when a controller is connected.", "Visibilité des boutons à l'écran. Ils disparaissent dès qu'une manette est connectée.", "Wie deutlich die Tasten auf dem Bildschirm zu sehen sind. Mit einem Controller verschwinden sie von selbst.", "Quanto si vedono i tasti sullo schermo. Spariscono da soli quando si collega un controller.", "Qué tanto se ven los botones en la pantalla. Se ocultan solos al conectar un mando."}},
    [ROW_QUICK] = {{"QTEのボタン", "QTE Buttons", "Boutons des QTE", "QTE-Tasten", "Tasti dei QTE", "Botones de los QTE"},
      {"QTEで押すボタンの順番を選びます。Wii版か、PlayStation 2版と同じ順番です。キーボードでは変わりません。",
       "Chooses which buttons quick-time events ask for, and in what order: the Wii version's or the PlayStation 2 version's. The keyboard's stay as they are.",
-@@ -102,6 +104,10 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -102,6 +108,10 @@ const RowWords row_words[OPTION_ROWS] = {
       "Automatisch füllt das Fenster. Original behält das Format des Spiels bei. Der Rest bleibt schwarz.",
       "Automatico riempie la finestra. Originale mantiene il formato del gioco. Il resto rimane nero.",
       "Automático llena la ventana. Original conserva la forma para la que se dibujó el juego. Lo que sobra queda en negro."}},
@@ -472,7 +842,7 @@ index 5b1825f..75eb34c 100644
    [ROW_SCALE] = {{"解像度スケール", "Resolution Scale", "Échelle de résolution", "Auflösungsskala", "Scala di risoluzione", "Escala de resolución"},
      {"ウィンドウに対する描画解像度です。高いほど鮮明ですが、グラフィックカードの負荷が増えます。最大はWiiの5倍です。",
       "How finely the game is drawn, against the window's size. Higher is sharper and asks more of the graphics card. The most is five times the Wii's.",
-@@ -109,6 +115,7 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -109,6 +119,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wie fein das Spiel gezeichnet wird, gemessen am Fenster. Höher ist schärfer und fordert die Grafikkarte mehr. Höchstens das Fünffache der Wii.",
       "Quanto è fine l'immagine rispetto alla finestra. Più alta è, più è nitida e più pesa sulla scheda video. Al massimo cinque volte la Wii.",
       "Con cuánto detalle se dibuja el juego respecto de la ventana. Más alto es más nítido y exige más a la tarjeta gráfica. El máximo es cinco veces el de Wii."}},
@@ -480,7 +850,7 @@ index 5b1825f..75eb34c 100644
    [ROW_FULLSCREEN] = {{"フルスクリーン", "Full Screen", "Plein écran", "Vollbild", "Schermo intero", "Pantalla completa"},
      {"画面全体に表示します。F11でも切り替えられます。", "Uses the whole screen. F11 switches it too.", "Utilise tout l'écran. F11 fait de même.",
       "Nutzt den ganzen Bildschirm. Auch mit F11.", "Usa tutto lo schermo. Anche con F11.", "Usa toda la pantalla. También se cambia con F11."}},
-@@ -116,6 +123,12 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -116,6 +127,12 @@ const RowWords row_words[OPTION_ROWS] = {
      {"画面のちらつきや横ずれを防ぎます。オフにすると反応が少し速くなります。", "Keeps the picture from tearing. Without it the game answers slightly sooner.",
       "Évite que l'image se déchire. Sans elle, le jeu répond un peu plus vite.", "Verhindert Bildrisse. Ohne reagiert das Spiel etwas schneller.",
       "Evita che l'immagine si spezzi. Senza, il gioco risponde un po' prima.", "Evita que la imagen se corte. Sin él, el juego responde un poco antes."}},
@@ -493,7 +863,7 @@ index 5b1825f..75eb34c 100644
    [ROW_FPS] = {{"FPS上限", "FPS Limit", "Limite de FPS", "FPS-Limit", "Limite FPS", "Límite de FPS"},
      {"1秒間のコマ数、30から60まで。すぐに変わります。",
       "Pictures a second, 30 to 60, changed at once. Higher is smoother.",
-@@ -123,6 +136,7 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -123,6 +140,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Bilder pro Sekunde, 30 bis 60, sofort. Höher ist flüssiger.",
       "Fotogrammi al secondo, da 30 a 60, subito. Più alto è più fluido.",
       "Cuadros por segundo, de 30 a 60, al instante. Más alto es más fluido."}},
@@ -501,7 +871,29 @@ index 5b1825f..75eb34c 100644
    [ROW_BRIGHTNESS] = {{"明るさ", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
      {"画面の明るさです。100%がゲーム本来の明るさです。", "How bright the picture is. 100% is the game's own.", "Luminosité de l'image. 100 % est celle du jeu.",
       "Helligkeit des Bildes. 100 % ist die des Spiels.", "Luminosità dell'immagine. 100% è quella del gioco.", "El brillo de la imagen. 100% es el propio del juego."}},
-@@ -230,12 +244,19 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
+@@ -146,8 +164,8 @@ const RowWords row_words[OPTION_ROWS] = {
+ 
+   [HEAD_SHADOWS] = {{"影と光", "Shadows and Lighting", "Ombres et éclairage", "Schatten und Licht", "Ombre e luci", "Sombras e iluminación"}, {0}},
+   [ROW_SHADOWS] = {{"影の解像度", "Shadow Resolution", "Résolution des ombres", "Schattenauflösung", "Risoluzione ombre", "Resolución de sombras"},
+-    {"キャラクターの影の細かさです。オリジナルはWiiのままです。", "How finely shadows are drawn. Original is the Wii's.", "Finesse des ombres. Original est celle de la Wii.",
+-     "Wie fein Schatten gezeichnet werden. Original ist die der Wii.", "Quanto sono fini le ombre. Originale è quella della Wii.", "Con cuánto detalle se dibujan las sombras. Original es la de Wii."}},
++    {"キャラクターの影の細かさです。オリジナルはWiiのまま、オフにすると影が消えて軽くなります。", "How finely shadows are drawn. Original is the Wii's. OFF removes them, which is lighter.", "Finesse des ombres. Original est celle de la Wii. NON les retire, c'est plus léger.",
++     "Wie fein Schatten gezeichnet werden. Original ist die der Wii. AUS entfernt sie, das ist leichter.", "Quanto sono fini le ombre. Originale è quella della Wii. NO le toglie ed è più leggero.", "Con cuánto detalle se dibujan las sombras. Original es la de Wii. NO las quita y alivia al celular."}},
+   [ROW_GI] = {{"GIフィルタ", "GI Filtering", "Filtrage de la GI", "GI-Filterung", "Filtro GI", "Filtrado de GI"},
+     {"背景に焼き込まれた光と影のぼかし方です。", "How the light and shade kept in the scenery are smoothed.", "Lissage de la lumière et des ombres du décor.",
+      "Wie Licht und Schatten der Umgebung geglättet werden.", "Come vengono sfumate luci e ombre dello scenario.", "Cómo se suavizan la luz y la sombra guardadas en el escenario."}},
+@@ -160,6 +178,10 @@ const RowWords row_words[OPTION_ROWS] = {
+      "Die Unschärfe beim Boost. Verbessert folgt der Kamera und lässt Sonic scharf. Für den modernen Sonic.",
+      "La sfocatura durante il turbo. Migliorata segue la telecamera e lascia nitido Sonic. Per il Sonic moderno.",
+      "El desenfoque al usar el turbo. Mejorado sigue a la cámara y deja nítido a Sonic. Funciona con el Sonic moderno."}},
++  [ROW_REFLECTIONS] = {{"水面の反射", "Water Reflections", "Reflets dans l'eau", "Wasserspiegelungen", "Riflessi nell'acqua", "Reflejos en el agua"},
++    {"水面に映る景色です。オフにすると、水のある場面が軽くなります。", "The scenery mirrored in the water. Without it, places with water are lighter.",
++     "Le décor qui se reflète dans l'eau. Sans lui, les lieux avec de l'eau sont plus légers.", "Die Umgebung, die sich im Wasser spiegelt. Ohne sie sind Orte mit Wasser leichter.",
++     "Lo scenario riflesso nell'acqua. Senza, i luoghi con acqua sono più leggeri.", "El escenario reflejado en el agua. Sin él, los lugares con agua son más livianos."}},
+   [ROW_FILMS] = {{"ムービー", "Cutscenes", "Cinématiques", "Zwischensequenzen", "Filmati", "Cinemáticas"},
+     {"ムービーの表示方法です。改良版は輪郭をなめらかでくっきり見せます。映像そのものは変わりません。",
+      "How cutscene videos are enlarged. Enhanced makes edges smooth and sharp. The videos are the same.",
+@@ -230,12 +252,26 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
      "So nah wie möglich an der Wii: ihre Auflösung, 30 FPS und keine Verbesserungen.",
      "Il più vicino possibile alla Wii: la sua risoluzione, 30 FPS e nessun miglioramento.",
      "Lo más parecido a la Wii: su resolución, 30 FPS y sin mejoras gráficas."},
@@ -515,6 +907,13 @@ index 5b1825f..75eb34c 100644
      "Tutto al massimo, a 60 FPS. Richiede una scheda video potente.",
      "Todo al máximo, a 60 FPS. Necesita una tarjeta gráfica potente."},
 +#endif
++  [SAY_LOW] = {"最低", "LOWEST", "MINIMUM", "MINIMUM", "MINIMO", "MÍNIMO"},
++  [SAY_LOW_ABOUT] = {"性能の低い端末向けです。Wiiより粗い画面で、影と水面の反射なし、30フレームです。",
++    "For modest phones: coarser than the Wii, with no shadows or water reflections, at 30 FPS.",
++    "Pour les téléphones modestes : moins fin que la Wii, sans ombres ni reflets dans l'eau, à 30 FPS.",
++    "Für schwächere Handys: gröber als auf der Wii, ohne Schatten und Wasserspiegelungen, mit 30 FPS.",
++    "Per telefoni modesti: meno definito della Wii, senza ombre né riflessi nell'acqua, a 30 FPS.",
++    "Para celulares modestos: menos nítido que la Wii, sin sombras ni reflejos en el agua y a 30 FPS."},
 +  [SAY_BALANCED] = {"バランス", "BALANCED", "ÉQUILIBRÉ", "AUSGEWOGEN", "BILANCIATO", "EQUILIBRADO"},
 +  [SAY_QUALITY] = {"高画質", "QUALITY", "QUALITÉ", "QUALITÄT", "QUALITÀ", "CALIDAD"},
 +  [SAY_BALANCED_ABOUT] = {"画質と電池のバランスがよい設定です。FPSは変わりません。", "A clean picture without spending too much battery. Leaves the FPS as they are.", "Une image nette sans trop consommer. Ne change pas les FPS.", "Ein sauberes Bild, ohne zu viel Akku zu brauchen. Lässt die FPS, wie sie sind.", "Un'immagine pulita senza consumare troppo. Non cambia gli FPS.", "Buena imagen sin gastar demasiada batería. No cambia los FPS."},
@@ -522,27 +921,33 @@ index 5b1825f..75eb34c 100644
    [SAY_CUSTOM] = {"カスタム", "CUSTOM", "PERSO", "EIGENE", "PERSONALIZZATA", "PROPIA"},
    [SAY_LATER] = {"この項目はまだ使えません。", "Not available yet.", "Pas encore disponible.", "Noch nicht verfügbar.", "Non ancora disponibile.", "Todavía no está disponible."},
 diff --git a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
-index 12e4107..5d53980 100644
+index 12e4107..7c4f80b 100644
 --- a/recomp/runtime/options_words.h
 +++ b/recomp/runtime/options_words.h
-@@ -5,9 +5,9 @@ enum { WORDS_JAPANESE, WORDS_ENGLISH, WORDS_FRENCH, WORDS_GERMAN, WORDS_ITALIAN,
+@@ -4,13 +4,13 @@
+ enum { WORDS_JAPANESE, WORDS_ENGLISH, WORDS_FRENCH, WORDS_GERMAN, WORDS_ITALIAN, WORDS_SPANISH, WORDS_LANGUAGES };
  
  typedef enum {
-   ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES,
+-  ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES,
 -  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
++  ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, ROW_REPORT,
 +  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_TOUCH, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
    HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS,
 -  HEAD_SCREEN, ROW_PRESET, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
 +  HEAD_SCREEN, ROW_PRESET, ROW_SPEED, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
    HEAD_QUALITY, ROW_MSAA, ROW_ALPHA, ROW_SMOOTH, ROW_TEXTURES,
    HEAD_SHADOWS, ROW_SHADOWS, ROW_GI,
-   HEAD_EFFECTS, ROW_BLUR, ROW_FILMS,
+-  HEAD_EFFECTS, ROW_BLUR, ROW_FILMS,
++  HEAD_EFFECTS, ROW_BLUR, ROW_REFLECTIONS, ROW_FILMS,
+   HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET,
+   OPTION_ROWS
+ } OptionRow;
 @@ -22,7 +22,7 @@ typedef enum {
    SAY_SYSTEM, SAY_CONTROLS, SAY_AUDIO, SAY_VIDEO,  // The tabs, in order.
    SAY_CHANGE, SAY_SELECT, SAY_BACK, SAY_YES, SAY_NO, SAY_ORIGINAL, SAY_MODERN, SAY_IMPROVED, SAY_AUTO, SAY_MONO, SAY_STEREO, SAY_SURROUND, SAY_HEADPHONES,
    SAY_CONFIGURE, SAY_KEYBOARD, SAY_CUSTOM, SAY_LATER, SAY_KEYS_FOR, SAY_KEYS_ABOUT, SAY_KEYS_RESET, SAY_KEYS_RESET_ABOUT, SAY_PRESS, SAY_PRESS_ABOUT,
 -  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_COUNT
-+  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_BALANCED, SAY_BALANCED_ABOUT, SAY_QUALITY, SAY_COUNT
++  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_LOW, SAY_LOW_ABOUT, SAY_BALANCED, SAY_BALANCED_ABOUT, SAY_QUALITY, SAY_COUNT
  } OptionSay;
  extern const char *const says[SAY_COUNT][WORDS_LANGUAGES];
  
@@ -794,7 +1199,7 @@ index 04aa6fb..c2695de 100644
    float k = scale_of(canvas);
    UiTextStyle scaled = *asked;
 diff --git a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
-index a36363b..7d14919 100644
+index a36363b..42c591c 100644
 --- a/recomp/runtime/video_menu.c
 +++ b/recomp/runtime/video_menu.c
 @@ -15,6 +15,9 @@
@@ -817,23 +1222,72 @@ index a36363b..7d14919 100644
                                .battle_music = 1, .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
  #define settings options_state
  #define lock options_lock
-@@ -105,7 +111,11 @@ int video_settings_werehog(void) { return settings.werehog && werehog_360test ?
+@@ -103,9 +109,15 @@ static int werehog_360test;
+ int video_settings_quick_ps2(void) { return settings.quick_ps2; }
+ int video_settings_werehog(void) { return settings.werehog && werehog_360test ? WEREHOG_360TEST : settings.werehog; }
  int video_settings_blur(void) { return settings.blur; }
++int video_settings_shadows(void) { return settings.shadows >= 0; }
++int video_settings_reflections(void) { return !settings.no_reflections; }
  
  // The ready-made graphics: everything that sets how the game looks, put into effect together.
 +#ifdef __ANDROID__
-+static const char *const preset_names[PRESETS] = {"personalizado", "wii", "equilibrado", "calidad"};
++static const char *const preset_names[PRESETS] = {"personalizado", "minimo", "wii", "equilibrado", "calidad"};
 +#else
  static const char *const preset_names[PRESETS] = {"personalizado", "wii", "ultra"};
 +#endif
  enum { LOOKS = sizeof(OptionsLooks) / sizeof(int) };
  
  static OptionsLooks looks_now(void) {
-@@ -152,6 +162,16 @@ void options_preset_set(int preset) {
+@@ -113,7 +125,7 @@ static OptionsLooks looks_now(void) {
+                         .format = settings.format, .smooth = settings.smooth, .sharpness = settings.sharpness, .brightness = settings.brightness,
+                         .contrast = settings.contrast, .saturation = settings.saturation, .lines = settings.lines, .textures = settings.textures,
+                         .samples = settings.samples, .samples_alpha = settings.samples_alpha, .light = settings.light, .shadows = settings.shadows,
+-                        .blur = settings.blur, .films = settings.films};
++                        .blur = settings.blur, .films = settings.films, .no_reflections = settings.no_reflections};
+ }
+ 
+ static void looks_apply(const OptionsLooks *looks) {
+@@ -123,6 +135,7 @@ static void looks_apply(const OptionsLooks *looks) {
+   settings.sharpness = looks->sharpness; settings.brightness = looks->brightness; settings.contrast = looks->contrast; settings.saturation = looks->saturation;
+   settings.lines = looks->lines; settings.textures = looks->textures; settings.samples = looks->samples; settings.samples_alpha = looks->samples_alpha;
+   settings.light = looks->light; settings.shadows = looks->shadows; settings.blur = looks->blur; settings.films = looks->films;
++  settings.no_reflections = looks->no_reflections;
+   if (scaled) options_scale_changed();
+   options_frame_rate_changed();
+   gx_copy_shadow_size(options_shadow_size(settings.shadows));
+@@ -131,18 +144,19 @@ static void looks_apply(const OptionsLooks *looks) {
+ 
+ // The values as the file has them, held within what each can be.
+ static int looks_read(const char *text, OptionsLooks *looks) {
+-  static const int least[LOOKS] = {OPTIONS_LEAST_FPS, 0, 1, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+-  static const int most[LOOKS] = {OPTIONS_MOST_FPS, 64, 16, 400, VIDEO_FORMATS - 1, 1, 10, 15, 15, 20, 10, MOST_TEXTURES, 3, 1, 1, MOST_SHADOWS, 1, 1};
++  static const int least[LOOKS] = {OPTIONS_LEAST_FPS, 0, 1, 0, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, LEAST_SHADOWS, 0, 0, 0};
++  static const int most[LOOKS] = {OPTIONS_MOST_FPS, 64, 16, 400, VIDEO_FORMATS - 1, 1, 10, 15, 15, 20, 10, MOST_TEXTURES, 3, 1, 1, MOST_SHADOWS, 1, 1, 1};
+   int values[LOOKS];
+   for (int i = 0; i < LOOKS; i++) {
+     char *end;
+     long value = strtol(text, &end, 10);
+-    if (end == text) return 0;
++    if (end == text && i == LOOKS - 1) value = 0;  // Written before there was the water's row.
++    else if (end == text) return 0;
+     values[i] = value < least[i] ? least[i] : value > most[i] ? most[i] : (int)value, text = end;
+   }
+   memcpy(looks, values, sizeof values);
+-  // A picture smaller than the Wii's or over five times it isn't one the menu can give.
+-  if (looks->scale_numerator && (looks->scale_numerator < looks->scale_denominator || looks->scale_numerator > 5 * looks->scale_denominator)) looks->scale_numerator = 0;
++  // A picture under half the Wii's or over five times it isn't one the menu can give.
++  if (looks->scale_numerator && (looks->scale_numerator * 2 < looks->scale_denominator || looks->scale_numerator > 5 * looks->scale_denominator)) looks->scale_numerator = 0;
+   return 1;
+ }
+ 
+@@ -152,6 +166,19 @@ void options_preset_set(int preset) {
    OptionsLooks looks = settings.own;
    if (preset == PRESET_WII) {
      looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 1, .scale_denominator = 1, .format = VIDEO_FORMAT_ORIGINAL, .brightness = 10, .contrast = 10, .saturation = 10};
 +#ifdef __ANDROID__  // The frames a second stay the player's: they weigh the most on a phone.
++  } else if (preset == PRESET_LOW) {  // Under the Wii's own: three quarters of its lines, where its counters can still be read.
++    looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 3, .scale_denominator = 4, .format = settings.own.format, .brightness = settings.own.brightness,
++                           .contrast = settings.own.contrast, .saturation = settings.own.saturation, .shadows = LEAST_SHADOWS, .no_reflections = 1};
 +  } else if (preset != PRESET_CUSTOM) {
 +    int best = preset == PRESET_ULTRA, quarters = 4;
 +    looks.frame_rate = settings.frame_rate, looks.lines = 0, looks.textures = best ? 4 : 2, looks.shadows = best ? 3 : 2;
@@ -846,7 +1300,7 @@ index a36363b..7d14919 100644
    } else if (preset == PRESET_ULTRA) {  // The shape, colors and sharpness are taste rather than quality: they stay the player's.
      looks.frame_rate = OPTIONS_MOST_FPS, looks.lines = 0, looks.textures = MOST_TEXTURES, looks.shadows = MOST_SHADOWS;
      looks.smooth = looks.samples_alpha = looks.light = looks.blur = looks.films = 1;
-@@ -181,7 +201,16 @@ void video_settings_load(void) {
+@@ -181,13 +208,23 @@ void video_settings_load(void) {
      while (fgets(line, sizeof line, file)) {
        int value;
        // pantalla_completa isn't read: the game always starts over the whole screen.
@@ -864,13 +1318,201 @@ index a36363b..7d14919 100644
        else if (sscanf(line, "volumen = %d", &value) == 1) settings.volume = value < 0 ? 0 : value > 100 ? 10 : value / 10;
        else if (sscanf(line, "sincronizacion_vertical = %d", &value) == 1) settings.vsync = value != 0;
        else if (sscanf(line, "formato_de_imagen = %d", &value) == 1) settings.format = clamped(value, 0, VIDEO_FORMATS - 1);
-@@ -262,6 +291,9 @@ void options_save(void) {
+       else if (sscanf(line, "suavizar_bordes = %d", &value) == 1) settings.smooth = value != 0;
+       else if (sscanf(line, "filtro_de_texturas = %d", &value) == 1) { for (settings.textures = 0; settings.textures < MOST_TEXTURES && 1 << settings.textures < value;) settings.textures++; }
+       else if (sscanf(line, "sombras_modernas = %d", &value) == 1) settings.shadows = value ? 2 : 0;  // As written before there were sizes: 1024.
++      else if (sscanf(line, "resolucion_de_sombras = %d", &value) == 1 && value < 0) settings.shadows = LEAST_SHADOWS;
+       else if (sscanf(line, "resolucion_de_sombras = %d", &value) == 1) { for (settings.shadows = 0; settings.shadows < MOST_SHADOWS && options_shadow_size(settings.shadows) < value;) settings.shadows++; }
+       else if (sscanf(line, "antialiasing_msaa = %d", &value) == 1) { for (settings.samples = 0; settings.samples < 3 && 1 << settings.samples < value;) settings.samples++; }
+       else if (sscanf(line, "antialiasing_transparencias = %d", &value) == 1) settings.samples_alpha = value != 0;
+@@ -208,6 +245,7 @@ void video_settings_load(void) {
+       else if (sscanf(line, "auriculares_envolvente = %d", &value) == 1) settings.headphones = value != 0;
+       else if (sscanf(line, "musica_de_combate = %d", &value) == 1) settings.battle_music = value != 0;
+       else if (sscanf(line, "qte_de_ps2 = %d", &value) == 1) settings.quick_ps2 = value != 0;
++      else if (sscanf(line, "reflejos_en_el_agua = %d", &value) == 1) settings.no_reflections = value == 0;
+       else if (sscanf(line, "cinematicas_mejoradas = %d", &value) == 1) settings.films = value != 0;
+       else if (!strncmp(line, "selector_partidas = ", 20)) save_select_original = !strncmp(line + 20, "original", 8);
+       else if (sscanf(line, "werehog_moderno = %d", &value) == 1) settings.werehog = value ? WEREHOG_MODERN : WEREHOG_ORIGINAL;
+@@ -224,7 +262,7 @@ void video_settings_load(void) {
+       } else if (key_map_read(line)) continue;
+       else {
+         int numerator, denominator = 1;
+-        if (sscanf(line, "resolucion_interna = %d/%d", &numerator, &denominator) >= 1 && denominator >= 1 && numerator >= denominator
++        if (sscanf(line, "resolucion_interna = %d/%d", &numerator, &denominator) >= 1 && denominator >= 1 && numerator * 2 >= denominator
+             && numerator <= 5 * denominator) {
+           settings.scale_numerator = numerator, settings.scale_denominator = denominator;
+           gx_scale_choose(numerator, denominator);
+@@ -255,14 +293,17 @@ void options_save(void) {
+   fprintf(file, "formato_de_imagen = %d\nsuavizar_bordes = %d\nfiltro_de_texturas = %d\nnitidez = %d\nbrillo = %d\ncontraste = %d\n", settings.format,
+           settings.smooth, settings.textures ? 1 << settings.textures : 0, settings.sharpness * 10, settings.brightness * 10, settings.contrast * 10);
+   fprintf(file, "saturacion = %d\nlineas_de_tv = %d\ncontador_de_fps = %d\nresolucion_de_sombras = %d\n", settings.saturation * 10, settings.lines * 10,
+-          settings.counter, options_shadow_size(settings.shadows));
++          settings.counter, settings.shadows < 0 ? -1 : options_shadow_size(settings.shadows));
+   if (settings.scale_numerator) fprintf(file, "resolucion_interna = %d/%d\n", settings.scale_numerator, settings.scale_denominator);
+   fprintf(file, "iconos_mando = %s\niconos_playstation = %d\niconos_nintendo = %s\n", pad_icons_style_name(settings.icons),
+           settings.older[PAD_ICONS_PLAYSTATION] ? 4 : 5, settings.older[PAD_ICONS_SWITCH] ? "wii" : "switch");
    fprintf(file, "volumen_musica = %d\nvolumen_efectos = %d\ndesenfoque_mejorado = %d\nvoces = %s\nsubtitulos = %d\n", settings.music * 10,
            settings.effects * 10, settings.blur, settings.japanese_voices ? "japones" : "ingles", !settings.no_subtitles);
    fprintf(file, "antialiasing_msaa = %d\nantialiasing_transparencias = %d\nfiltro_gi_bicubico = %d\n", settings.samples ? 1 << settings.samples : 0, settings.samples_alpha, settings.light);
+-  fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\n", settings.werehog, settings.films);
 +#ifdef __ANDROID__
 +  fprintf(file, "botones_tactiles = %d\nalto_rendimiento = %d\n", settings.touch, settings.speed);
 +#endif
-   fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\n", settings.werehog, settings.films);
++  fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\nreflejos_en_el_agua = %d\n", settings.werehog, settings.films, !settings.no_reflections);
    fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\nmusica_de_combate = %d\n", settings.headphones, settings.quick_ps2, settings.battle_music);
    fprintf(file, "selector_partidas = %s\n", save_select_original ? "original" : "nuevo");
+   if (werehog_360test) fprintf(file, "werehog_360test = 1\n");
+diff --git a/recomp/runtime/video_menu.h b/recomp/runtime/video_menu.h
+index b535421..edf5f02 100644
+--- a/recomp/runtime/video_menu.h
++++ b/recomp/runtime/video_menu.h
+@@ -18,6 +18,8 @@ int video_settings_super(void);       // Whether he can change into Super Sonic.
+ enum { WEREHOG_ORIGINAL, WEREHOG_MODERN, WEREHOG_360TEST, WEREHOG_STYLES };
+ int video_settings_quick_ps2(void);   // Whether quick-time events ask for the PlayStation 2 version's buttons.
+ int video_settings_werehog(void);
++int video_settings_reflections(void); // Whether the water mirrors the scenery (gx_fifo.c).
++int video_settings_shadows(void);     // Whether characters cast a shadow (gx_fifo.c).
+ int video_settings_blur(void);        // Whether his boost has the blur made for it.
+ 
+ // For the graphics backends, as each picture is shown: the picture to lay over the game's,
+diff --git a/recomp/translate/emit.py b/recomp/translate/emit.py
+index c933dd8..906ece7 100644
+--- a/recomp/translate/emit.py
++++ b/recomp/translate/emit.py
+@@ -42,6 +42,7 @@ import experiment_rumble
+ import experiment_save_icons
+ import experiment_save_select
+ import experiment_sonic_blend
++import experiment_skinning
+ import experiment_square_root
+ import experiment_start_up
+ import experiment_super_sonic
+@@ -1299,6 +1300,9 @@ def main():
+     if hooked:
+         print("experiment:", hooked)
+     hooked = experiment_square_root.add_hooks(out)  # Sonic Unleashed's square roots, by the processor.
++    if hooked:
++        print("experiment:", hooked)
++    hooked = experiment_skinning.add_hooks(out)  # Sonic Unleashed's models, moved by their bones faster.
+     if hooked:
+         print("experiment:", hooked)
+     hooked = experiment_unpack.add_hooks(out)  # Sonic Unleashed's packed files, unpacked faster.
+diff --git a/recomp/translate/experiment_skinning.py b/recomp/translate/experiment_skinning.py
+new file mode 100644
+index 0000000..0dc7483
+--- /dev/null
++++ b/recomp/translate/experiment_skinning.py
+@@ -0,0 +1,100 @@
++"""EXPERIMENT, Sonic Unleashed (RSVE8P) only: models moved by their bones without the Wii's registers.
++
++The library places each vertex and its normal by one or two bones (0x80492e0c), a vertex at a time.
++Translated, every number of it went through the Wii's registers in memory, and each packed one through
++a conversion that looks up its type: a fifth of the game's own work on a phone. This does the same sums
++in the same order and with the same rounding on plain variables, for the types the function itself sets.
++Anything else goes on through the translated code. What it leaves in memory is the same.
++
++emit.py calls add_hooks on every title it writes. A game without this function, or where it
++doesn't look as expected (another version), is left alone. It is per-game code, which the
++project's rules keep out of the console: an experiment on its own branch.
++
++By hand, on a build written before: python recomp/translate/experiment_skinning.py <build dir>/generated
++"""
++import sys
++from pathlib import Path
++
++MARK = "/* skinning */"
++START = "\nvoid f_80492e0c(void) {"
++LOOP = "L_80492f18:;\n"
++END = "L_804930f4:;\n"
++# What makes it the library's: its step from vertex to vertex, its matrices, and its two bones.
++SIGNS = ("cpu.r[31] = cpu.r[31] + (uint32_t)(6);", "cpu.r[9] = cpu.r[9] + (uint32_t)(3);", "cpu.r[0] = cpu.r[0] * (uint32_t)(48);",
++         "{ uint32_t e = cpu.r[7] + 2; ps_load_inline(e, 1, 7, 30); }", "{ uint32_t e = cpu.r[9] + 2; ps_store_inline(e, 1, 6, 23); }",
++         "cpu.f[23] = (double)(float)(cpu.f[12] * cpu.f[23] + cpu.f[29]); cpu.p[23] = cpu.f[23];",
++         "cpu.f[13] = (double)(float)(cpu.f[13] * cpu.f[30] + cpu.f[28]); cpu.p[13] = cpu.f[13];")
++HOOK = f"{MARK} if (skin_vertices()) goto L_804930f4;\n"
++CODE = """static int skin_vertices(void) {
++  const uint32_t weights = cpu.spr[919], places = cpu.spr[917], turns = cpu.spr[918];
++  if (((weights >> 16) & 7) != 5 || ((places >> 16) & 7) != 7 || (places & 7) != 7 || ((turns >> 16) & 7) != 6 || (turns & 7) != 6) return 0;
++  const double weigh = ps_power_of_two(-ps_scale((weights >> 24) & 63));
++  const double place_in = ps_power_of_two(-ps_scale((places >> 24) & 63)), place_out = ps_power_of_two(ps_scale((places >> 8) & 63));
++  const double turn_in = ps_power_of_two(-ps_scale((turns >> 24) & 63)), turn_out = ps_power_of_two(ps_scale((turns >> 8) & 63));
++  const double one = cpu.f[8], least = cpu.f[7];
++  const uint32_t bones = cpu.r[29];
++  uint32_t from = cpu.r[31], to = cpu.r[30], normal = cpu.r[8], turned = cpu.r[9], pair = cpu.r[7], last_a = cpu.r[5], last_b = cpu.r[6];
++  double last = cpu.f[31], m[12] = {cpu.f[6], cpu.f[5], cpu.f[4], cpu.f[3], cpu.f[2], cpu.f[1], cpu.f[0], cpu.f[9], cpu.f[10], cpu.f[11], cpu.f[12], cpu.f[13]};
++  for (uint32_t left = cpu.ctr; left; left--, pair += 4, from += 6, to += 6, normal += 3, turned += 3) {
++    const uint32_t a = bones + rd8(pair) * 48, b = bones + rd8(pair + 1) * 48;
++    const double weight = ps_load_one(pair + 2, 5, weigh), rest = (double)(float)(one - weight);
++    if (a != last_a || b != last_b || !(weight == last)) {
++      if (rest < least) for (uint32_t i = 0; i < 12; i++) m[i] = single_to_double(rd32(a + i * 4));
++      else for (uint32_t i = 0; i < 12; i++) {
++        const double other = (double)(float)(single_to_double(rd32(b + i * 4)) * rest);
++        m[i] = (double)(float)(single_to_double(rd32(a + i * 4)) * weight + other);
++      }
++      last = weight, last_a = a, last_b = b;
++    }
++    const double x = ps_load_one(from, 7, place_in), y = ps_load_one(from + 2, 7, place_in), z = ps_load_one(from + 4, 7, place_in);
++    double at[3];
++    for (int i = 0; i < 3; i++) {
++      double sum = (double)(float)(m[i * 4 + 1] * y);
++      sum = (double)(float)(m[i * 4] * x + sum);
++      sum = (double)(float)(m[i * 4 + 2] * z + sum);
++      at[i] = (double)(float)(m[i * 4 + 3] + sum);
++    }
++    ps_store_one(to, 7, place_out, at[0]), ps_store_one(to + 2, 7, place_out, at[1]), ps_store_one(to + 4, 7, place_out, at[2]);
++    const double nx = ps_load_one(normal, 6, turn_in), ny = ps_load_one(normal + 1, 6, turn_in), nz = ps_load_one(normal + 2, 6, turn_in);
++    for (int i = 0; i < 3; i++) {
++      double sum = (double)(float)(m[i * 4 + 1] * ny);
++      sum = (double)(float)(m[i * 4] * nx + sum);
++      at[i] = (double)(float)(m[i * 4 + 2] * nz + sum);
++    }
++    ps_store_one(turned, 6, turn_out, at[0]), ps_store_one(turned + 1, 6, turn_out, at[1]), ps_store_one(turned + 2, 6, turn_out, at[2]);
++  }
++  interrupt_budget -= (int)cpu.ctr - 1;  // The next check for interrupts comes when it would have.
++  cpu.ctr = 0, cpu.r[31] = from, cpu.r[30] = to, cpu.r[8] = normal, cpu.r[9] = turned, cpu.r[7] = pair, cpu.r[5] = last_a, cpu.r[6] = last_b;
++  return 1;
++}
++"""
++
++
++def add_hooks(folder):
++    """Adds the lines to a folder of generated code. Returns what it did, or None when the
++    function isn't there (another game) or doesn't look as expected."""
++    found = [(path, text) for path in sorted(Path(folder).glob("*.c")) if START in (text := path.read_text())]
++    if len(found) != 1:
++        return None
++    path, before = found[0]
++    code = "".join(f"{MARK} {line}\n" for line in CODE.splitlines())
++    text = "".join(line for line in before.splitlines(True) if not line.startswith(MARK))
++    begin = text.index(START) + 1
++    body = text[begin:text.index("\n}\n", begin)]
++    if body.count(LOOP) != 1 or body.count(END) != 1 or any(body.count(sign) != 1 for sign in SIGNS):
++        return None
++    text = text[:begin] + code + body.replace(LOOP, HOOK + LOOP) + text[begin + len(body):]
++    if text != before:
++        path.write_text(text)
++    return f"{path.name}: models moved on plain variables"
++
++
++def main():
++    done = add_hooks(sys.argv[1])
++    if not done:
++        raise SystemExit("the skinning isn't there, or doesn't look as expected: not Sonic Unleashed's build?")
++    print(done)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/release/title_build.py b/release/title_build.py
+index 4b4a1d7..c8a468f 100644
+--- a/release/title_build.py
++++ b/release/title_build.py
+@@ -12,7 +12,7 @@ import sys
+ from pathlib import Path
+ 
+ 
+-CHANGES = 25  # How many of the port's sets of changes to the game emit.py reports, each on a line.
++CHANGES = 26  # How many of the port's sets of changes to the game emit.py reports, each on a line.
+ 
+ 
+ def translate(command):

@@ -6,9 +6,9 @@ One APK with no game in it. It asks for the player's own Wii disc image, and the
 
 | Folder | What it is |
 |---|---|
-| `console.patch` | What changes in `recomp/runtime` for Android. It applies to this same commit's `recomp/`. |
+| `console.patch` | What changes in `recomp/` for Android, and the count of sets of changes in `release/title_build.py`. It applies to this same commit's `recomp/`. |
 | `port/` | The console's Android side: start-up, window, touch buttons, letters, asking Android for speed |
-| `java/` | The app: the screen that asks for the image (`Inicio`), the install (`Armado`), the game (`Juego`) |
+| `java/` | The app: the screen that asks for the image (`Inicio`), the install (`Armado`), the game (`Juego`), the error report (`Informe`) |
 | `disc/` | The disc reader: Dolphin's, without the emulator. `dolphin.patch` is what changes in Dolphin. |
 | `kit/` | Running the translator with Android's Python, and the list of system headers the game's C needs |
 | `app/` | The manifest, the icon, and the scripts that put the APK together |

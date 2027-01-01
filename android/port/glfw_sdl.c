@@ -25,6 +25,18 @@ static GLFWscrollfun wheel_call;
 static atomic_int closing;
 static Uint32 wake;
 
+// SDL_WaitEventTimeout no sirve para esperar: los botones tactiles son un mando simulado, y cada consulta deja
+// un aviso de "mando actualizado" que la da por terminada en el acto. El hilo daba vueltas sin parar y ocupaba un nucleo.
+// Aca solo despiertan lo que se atiende aqui y los mandos que llegan o se van; lo demas se mira en cada vuelta.
+static const Uint32 ranges[][2] = {{SDL_EVENT_QUIT, SDL_EVENT_WINDOW_LAST}, {SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_REMOVED}, {SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED}};
+static SDL_Semaphore *noticed;
+static bool notice(void *unused, SDL_Event *e) {
+  bool ours = e->type == wake || e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED;
+  for (int r = 0; r < 3; r++) ours |= e->type >= ranges[r][0] && e->type <= ranges[r][1];
+  if (ours && !SDL_GetSemaphoreValue(noticed)) SDL_SignalSemaphore(noticed);
+  return true;
+}
+
 // La ventana de Android. Se va al salir de la aplicacion y al volver es otra.
 static pthread_mutex_t native_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t native_there = PTHREAD_COND_INITIALIZER;
@@ -52,6 +64,8 @@ int glfwInit(void) {
   SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "sdl: %s\n", SDL_GetError()); return 0; }
   wake = SDL_RegisterEvents(1);
+  noticed = SDL_CreateSemaphore(0);
+  SDL_AddEventWatch(notice, 0);
   return 1;
 }
 void glfwInitHint(int hint, int value) {}
@@ -165,8 +179,8 @@ static void take(const SDL_Event *e) {
 // Lo de la ventana, el teclado y los dedos se atiende aqui; lo de los mandos queda en la cola para pads.c.
 void glfwWaitEventsTimeout(double seconds) {
   const Sint32 most = seconds > 0.05 || !(seconds >= 0) ? 50 : (Sint32)(seconds * 1000);
-  SDL_WaitEventTimeout(0, most);
-  static const Uint32 ranges[][2] = {{SDL_EVENT_QUIT, SDL_EVENT_WINDOW_LAST}, {SDL_EVENT_KEY_DOWN, SDL_EVENT_MOUSE_REMOVED}, {SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED}};
+  SDL_WaitSemaphoreTimeout(noticed, most);
+  SDL_PumpEvents();
   SDL_Event events[32];
   for (int r = 0; r < 3; r++) {
     int got;

@@ -52,7 +52,7 @@ It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free whil
 
 One APK that asks for your disc image and builds the game on the phone. No computer is needed.
 
-1. Download `UnleashedLegacy-1.5.0-android-beta2.apk` from the [same page](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.5.0) and install it. Android warns that it doesn't come from a store.
+1. Download `UnleashedLegacy-1.5.0-android-beta3.apk` from the [same page](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.5.0) and install it. Android warns that it doesn't come from a store.
 2. Open it and choose your disc image. Building the game took about 3 minutes on a Galaxy S26 Ultra; other phones will take longer.
 
 It needs Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the image. It has on-screen buttons and takes Bluetooth controllers. It starts at 30 fps; 60 is an option, and some stages may not hold it.
@@ -69,7 +69,7 @@ It helps to say:
 - What you were doing, and whether it happens every time.
 - Whether the save is *Original* or *Modern*, and at how many fps you play.
 - Your graphics card, and the newest file in the `logs` folder of the installed game.
-- On Android: your phone's model and its Android version.
+- On Android: the error report the app makes (Options, System, *Error Report*), or your phone's model and its Android version.
 
 Please do not attach files from the game or its disc.
 
