@@ -409,6 +409,85 @@ static void notice(float x, float y, float width, float size, const char *text) 
   ui_text(&canvas, x, y, text, &style);
 }
 
+// The loading screen always moves, and painting it takes most of a frame's time on a large window.
+// So another thread paints the next one while the game draws, and it is shown a frame later: as
+// it fades out the stage's first frames, the heaviest, are being drawn behind it.
+static struct {
+  pthread_mutex_t lock;
+  pthread_cond_t turn;
+  UiCanvas canvas;
+  int width, height, started, busy, ready;
+  int used, first;  // Since it was last over, and its first picture is being painted.
+  uint64_t now;
+} loading = {.lock = PTHREAD_MUTEX_INITIALIZER, .turn = PTHREAD_COND_INITIALIZER};
+
+static void *paint_loading(void *unused) {
+  (void)unused;
+  pthread_mutex_lock(&loading.lock);
+  for (;;) {
+    while (!loading.busy) pthread_cond_wait(&loading.turn, &loading.lock);
+    pthread_mutex_unlock(&loading.lock);
+    ui_canvas_size(&loading.canvas, loading.width, loading.height);
+    loading.canvas.scale = (float)loading.height / 480;
+    if (loading.canvas.pixels) loading_screen_draw(&loading.canvas, loading.now);
+    pthread_mutex_lock(&loading.lock);
+    loading.busy = 0, loading.ready = loading.canvas.pixels != 0;
+    pthread_cond_broadcast(&loading.turn);
+  }
+  return 0;
+}
+
+// Until it's done, what the screen keeps (loading_screen.c) is the other thread's.
+static void loading_wait(void) {
+  if (!loading.started) return;
+  pthread_mutex_lock(&loading.lock);
+  while (loading.busy) pthread_cond_wait(&loading.turn, &loading.lock);
+  pthread_mutex_unlock(&loading.lock);
+}
+
+// Its first picture takes several frames, as everything on it is drawn anew. It comes in from
+// nothing, so until then there's nothing of it to see and the game goes on.
+static int loading_wanted(uint64_t now, unsigned *serial) {
+  if (loading.first) {
+    pthread_mutex_lock(&loading.lock);
+    const int busy = loading.busy;
+    pthread_mutex_unlock(&loading.lock);
+    if (busy) return *serial = 0, 1;
+    loading.first = 0;
+  }
+  loading_wait();
+  return loading_screen_wanted(now, serial);
+}
+
+// Onto the overlay's canvas, already at its size, and the next one begun.
+static void loading_show(uint64_t now) {
+  pthread_t thread;
+  if (!loading.started) loading.started = !pthread_create(&thread, 0, paint_loading, 0);
+  if (loading.first) return;
+  if (loading.ready && loading.canvas.width == canvas.width && loading.canvas.height == canvas.height) {
+    UiCanvas painted = loading.canvas;
+    loading.canvas = canvas, canvas = painted;
+  } else if (loading.used || !loading.started) {
+    loading_screen_draw(&canvas, now);
+  } else {
+    loading.first = 1;
+  }
+  loading.ready = 0;
+  if (!loading.started) return;
+  loading.used = 1;
+  pthread_mutex_lock(&loading.lock);
+  loading.width = canvas.width, loading.height = canvas.height, loading.now = now, loading.busy = 1;
+  pthread_cond_broadcast(&loading.turn);
+  pthread_mutex_unlock(&loading.lock);
+}
+
+static void loading_over(void) {
+  loading_wait();
+  loading.ready = loading.used = loading.first = 0;
+  free(loading.canvas.pixels);
+  loading.canvas = (UiCanvas){0};
+}
+
 const UiCanvas *video_menu_overlay(int width, int height, int *changed) {
   *changed = 0;
   uint64_t now = host_nanoseconds();
@@ -431,11 +510,12 @@ const UiCanvas *video_menu_overlay(int width, int height, int *changed) {
   static unsigned select_drawn;
   static int select_before;
   unsigned select_serial = 0;
-  int select = !menu && save_select_wanted(now, &select_serial) ? 1 : !menu && map_screens_wanted(now, &select_serial) ? 2 : !menu && pause_menu_wanted(now, &select_serial) ? 3 : !menu && gallery_screen_wanted(now, &select_serial) ? 4 : !menu && title_menu_wanted(now, &select_serial) ? 5 : !menu && loading_screen_wanted(now, &select_serial) ? 6 : 0;
+  int select = !menu && save_select_wanted(now, &select_serial) ? 1 : !menu && map_screens_wanted(now, &select_serial) ? 2 : !menu && pause_menu_wanted(now, &select_serial) ? 3 : !menu && gallery_screen_wanted(now, &select_serial) ? 4 : !menu && title_menu_wanted(now, &select_serial) ? 5 : !menu && loading_wanted(now, &select_serial) ? 6 : 0;
   int rate = pictures_a_second(now), count = settings.counter && rate ? rate : -1;
   int dirty = count != counted || opacity != opacity_drawn || (menu && serial != serial_drawn) || across != canvas.width || lines != canvas.height ||
               select != select_before || (select && select_serial != select_drawn);
   select_before = select, select_drawn = select_serial;
+  if (select != 6 && loading.used) loading_over();
   // A save state's notice (savestate.c), shown for a moment.
   const char *said = savestate_notice(now);
   static char drew_said[96];
@@ -449,7 +529,8 @@ const UiCanvas *video_menu_overlay(int width, int height, int *changed) {
       if (opacity >= 1) memcpy(canvas.pixels, menu->pixels, bytes);
       else for (size_t i = 0, part = (size_t)(opacity * 256); i < bytes; i++) canvas.pixels[i] = (uint8_t)(menu->pixels[i] * part >> 8);
     }
-    if (select && canvas.pixels) (select == 1 ? save_select_draw : select == 2 ? map_screens_draw : select == 3 ? pause_menu_draw : select == 4 ? gallery_screen_draw : select == 5 ? title_menu_draw : loading_screen_draw)(&canvas, now);
+    if (select == 6 && canvas.pixels) loading_show(now);
+    else if (select && canvas.pixels) (select == 1 ? save_select_draw : select == 2 ? map_screens_draw : select == 3 ? pause_menu_draw : select == 4 ? gallery_screen_draw : title_menu_draw)(&canvas, now);
     float right = 480 * (float)across / (float)lines;
     if (count >= 0) {
       char number[24];

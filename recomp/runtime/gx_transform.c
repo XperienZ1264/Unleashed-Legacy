@@ -2,11 +2,13 @@
 // generation. The game's settings become a key, as in gx_tev.c, and each key gets a
 // small vertex shader. Matrices live in blocks of the shader's memory, so the game can
 // change them between draws and each vertex picks its own through its matrix index.
+#include <math.h>
 #include <string.h>
 
 #include "cpu.h"
 #include "debug.h"
 #include "gx.h"
+#include "video_menu.h"
 
 enum {
   XF_MATRICES = 0, XF_MATRIX_INDEX_LOW = 0x1018, XF_MATRIX_INDEX_HIGH = 0x1019, XF_NORMAL_MATRICES = 0x400, XF_POST_MATRICES = 0x500, XF_PROJECTION = 0x1020, PROJECTION_ORTHOGRAPHIC = 6,
@@ -244,9 +246,199 @@ static void send_normal_matrices(void) {
 float gx_blur_step = 1;
 
 // The matrices, with the coordinates' own moved less far. The next draw takes the game's again.
+// ---- One shadow on ground made of two layers. ----
+//
+// Where two kinds of ground meet, such as a path and its grass, a game may lay one over the
+// other, see-through where it ends and some centimetres higher so that they don't mix. Each
+// has the shadow of who stands there, where it falls at its own height, so from a camera at
+// an angle there are two, apart by those centimetres: a soft shadow hides that, but a sharp
+// one is seen double, and jumps as the upper layer comes and goes. So both layers have it
+// where the eye sees it on the one that he is on: each place of the other takes what the
+// shadow has where the line from the eye through it meets that one. For two planes that is
+// the same as making the other larger from the eye, by `k`, and only the shadow's matrix
+// changes. What lies over what is known from the ground of the picture before, as the layers
+// come in any order, and when he goes from one to the other the shadow goes there little by little.
+enum { MOST_GROUND = 256, MOST_SIDES = 8, MATRIX_MASK = 63, LAYER_PICTURES = 10, MOST_SHADOWS = 4, SHADOW_IMAGE = (GX_SHADOW_SQUARE - 1) | (GX_SHADOW_SQUARE - 1) << 10 };
+static const float HIGHEST_LAYER = 0.12f, LOWEST_LAYER = 0.005f;  // In the game's metres: more is a step, with a shadow of its own, and less isn't seen.
+typedef struct { float at[3], s, t; } GroundCorner;
+typedef enum { ALONE, UPPER, LOWER } Level;
+typedef struct { GroundCorner corner[3]; Level level; } GroundPiece;
+static struct { int on, row; float rows[2][WORDS_PER_ROW]; } layer;
+
+static void cross3(float out[3], const float a[3], const float b[3]) {
+  out[0] = a[1] * b[2] - a[2] * b[1], out[1] = a[2] * b[0] - a[0] * b[2], out[2] = a[0] * b[1] - a[1] * b[0];
+}
+static float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// How many times as far from the eye as `at` the line through it meets a piece of ground that is near it, or 0.
+static float meets_ground(const float eye[3], const float at[3], const GroundPiece *g) {
+  float one[3], two[3], normal[3], turned[3], back[3], way[3];
+  for (int i = 0; i < 3; i++) one[i] = g->corner[1].at[i] - g->corner[0].at[i], two[i] = g->corner[2].at[i] - g->corner[0].at[i], back[i] = eye[i] - g->corner[0].at[i], way[i] = at[i] - eye[i];
+  cross3(normal, one, two);
+  const float facing = dot3(normal, way), size = sqrtf(dot3(normal, normal));
+  if (size < 1e-9f || fabsf(facing) < 1e-6f * size) return 0;
+  const float k = -dot3(normal, back) / facing, apart = fabsf((k - 1) * facing) / size;
+  if (apart > HIGHEST_LAYER || apart < LOWEST_LAYER) return 0;
+  cross3(turned, back, way);
+  const float u = -dot3(two, turned) / facing, v = dot3(one, turned) / facing;
+  return u < 0 || v < 0 || u + v > 1 ? 0 : k;
+}
+
+// What of a piece of ground is in the shadow's square, however little: its corners, and how many.
+static int inside_shadow(GroundCorner out[MOST_SIDES], const GroundPiece *g) {
+  GroundCorner from[MOST_SIDES];
+  int count = 3;
+  memcpy(out, g->corner, sizeof g->corner);
+  for (int side = 0; side < 4; side++) {
+    const int had = count;
+    memcpy(from, out, sizeof from);
+    count = 0;
+    for (int i = 0; i < had; i++) {
+      const GroundCorner *a = &from[i], *b = &from[(i + 1) % had];
+      const float pa = side & 1 ? a->t : a->s, pb = side & 1 ? b->t : b->s, ia = side & 2 ? 1 - pa : pa, ib = side & 2 ? 1 - pb : pb;
+      if (ia >= 0) out[count++] = *a;
+      if ((ia >= 0) == (ib >= 0)) continue;
+      const float part = ia / (ia - ib);
+      GroundCorner *c = &out[count++];
+      for (int n = 0; n < 3; n++) c->at[n] = a->at[n] + part * (b->at[n] - a->at[n]);
+      c->s = a->s + part * (b->s - a->s), c->t = a->t + part * (b->t - a->t);
+    }
+  }
+  return count;
+}
+
+static void cast_on(GroundCorner *c, const float cast[3][4]) {
+  c->s = dot3(cast[0], c->at) + cast[0][3], c->t = dot3(cast[1], c->at) + cast[1][3];
+}
+
+// Whether the middle of the shadow falls on a piece.
+static int under_middle(const GroundPiece *g, const float cast[3][4]) {
+  GroundCorner c[3];
+  int left = 0, right = 0;
+  for (int i = 0; i < 3; i++) c[i] = g->corner[i], cast_on(&c[i], cast);
+  for (int i = 0; i < 3; i++) {
+    const GroundCorner *a = &c[i], *b = &c[(i + 1) % 3];
+    const float turn = (b->s - a->s) * (0.5f - a->t) - (b->t - a->t) * (0.5f - a->s);
+    left += turn > 0, right += turn < 0;
+  }
+  return !left || !right;
+}
+
+// How far down a shadow is from the upper layer to the lower one, 0 to 1, in this picture.
+static float shadow_depth(uint32_t address, unsigned frame, const float cast[3][4], const GroundPiece *ground, int pieces) {
+  static struct { uint32_t address; unsigned frame; float depth; } shadows[MOST_SHADOWS];
+  int n = 0;
+  for (int i = 0; i < MOST_SHADOWS; i++) {
+    if (shadows[i].address == address) { n = i; break; }
+    if (frame - shadows[i].frame > frame - shadows[n].frame) n = i;
+  }
+  if (shadows[n].address == address && shadows[n].frame == frame) return shadows[n].depth;
+  const int goes_on = shadows[n].address == address && frame - shadows[n].frame <= 2;
+  int upper = 0, lower = 0;
+  for (int i = 0; i < pieces; i++) if (ground[i].level != ALONE && under_middle(&ground[i], cast)) upper |= ground[i].level == UPPER, lower |= ground[i].level == LOWER;
+  float depth = goes_on ? shadows[n].depth : upper || !lower ? 0 : 1;
+  if (goes_on && upper) depth = fmaxf(0, depth - 1.0f / LAYER_PICTURES);
+  else if (goes_on && lower) depth = fminf(1, depth + 1.0f / LAYER_PICTURES);
+  shadows[n].address = address, shadows[n].frame = frame;
+  return shadows[n].depth = depth;
+}
+
+int gx_shadow_layer(const TevKey *tev, int primitive, int count, const Vertex *vertices, unsigned frame) {
+  static GroundPiece grounds[2][MOST_GROUND];
+  static int pieces[2], now;
+  static unsigned of_frame;
+  static float place_of[3][4];
+  layer.on = 0;
+  if (!gx_shadow_size || (primitive != PRIM_TRIANGLES && primitive != PRIM_STRIP && primitive != PRIM_FAN) || count < 3) return 0;
+  int coordinate = -1, map = 0;
+  for (int i = 0; i < tev->stages && coordinate < 0; i++) {
+    map = tev->stage[i].map;
+    if (!tev->stage[i].texture_on) continue;
+    const uint32_t image = gx.bp[map < 4 ? 0x88 + map : 0xa8 + map - 4];
+    if ((image & 0xfffff) == SHADOW_IMAGE && ((image >> 20) & 15) <= 1 && gx_copy_find(map)) coordinate = tev->stage[i].coordinate;
+  }
+  if (coordinate < 0 || video_settings_frame_rate() <= 30) return 0;
+  enum { SOURCE_BITS = 0x1f << 7 };
+  if (gx.xf[XF_TEXTURE_GENERATION + coordinate] & SOURCE_BITS) return 0;  // Not worked out from where the ground is.
+  const uint64_t indices = gx.xf[XF_MATRIX_INDEX_LOW] >> 6 | (uint64_t)gx.xf[XF_MATRIX_INDEX_HIGH] << 24;
+  const int row = (int)(indices >> (6 * coordinate)) & MATRIX_MASK, place = vertices[0].matrix[VERTEX_MATRIX_POSITION];
+  if (row + 2 >= MATRIX_ROWS || place + 2 >= MATRIX_ROWS) return 0;
+  float cast[3][4], view[3][4];
+  memcpy(cast, &gx.xf[XF_MATRICES + row * WORDS_PER_ROW], sizeof cast);
+  memcpy(view, &gx.xf[XF_MATRICES + place * WORDS_PER_ROW], sizeof view);
+  if (cast[2][0] != 0 || cast[2][1] != 0 || fabsf(cast[2][2]) > 1e-6f || cast[2][3] != 1) return 0;
+  if (of_frame != frame) {
+    now = !now, pieces[now] = 0;
+    if (frame - of_frame > 2) pieces[!now] = 0;
+    of_frame = frame;
+    memcpy(place_of, view, sizeof view);
+  }
+  if (memcmp(place_of, view, sizeof view)) return 0;  // Something that has a place of its own, such as a lift, and not the stage's ground.
+  const GroundPiece *ground = grounds[!now];
+  const int before = pieces[!now];
+
+  // The eye, as the ground's own places go: what the view's matrix takes to 0.
+  float sides[3][3], eye[3];
+  cross3(sides[0], view[1], view[2]), cross3(sides[1], view[2], view[0]), cross3(sides[2], view[0], view[1]);
+  const float size = dot3(view[0], sides[0]);
+  if (fabsf(size) < 1e-9f) return 0;
+  for (int i = 0; i < 3; i++) eye[i] = -(sides[0][i] * view[0][3] + sides[1][i] * view[1][3] + sides[2][i] * view[2][3]) / size;
+
+  float below = 0, above = 0;
+  int belows = 0, aboves = 0;
+  const int first = pieces[now];
+  for (int i = 0; i + 2 < count && pieces[now] < MOST_GROUND; i += primitive == PRIM_TRIANGLES ? 3 : 1) {
+    GroundPiece *g = &grounds[now][pieces[now]];
+    GroundCorner part[MOST_SIDES];
+    for (int c = 0; c < 3; c++) {
+      const Vertex *v = &vertices[primitive == PRIM_FAN && c == 0 ? 0 : i + c];
+      if (v->matrix[VERTEX_MATRIX_POSITION] != place) return 0;
+      memcpy(g->corner[c].at, v->position, sizeof g->corner[c].at);
+      cast_on(&g->corner[c], cast);
+    }
+    g->level = ALONE;
+    const int corners = inside_shadow(part, g);
+    if (!corners) continue;
+    pieces[now]++;
+    float middle[3] = {0};
+    for (int j = 0; j < corners; j++) for (int n = 0; n < 3; n++) middle[n] += part[j].at[n] / (float)corners;
+    for (int j = 0; j < corners; j++) {  // Near each of its corners, as what is at their very edge may meet nothing.
+      float at[3], farthest = 0, nearest = 2;
+      for (int n = 0; n < 3; n++) at[n] = 0.9f * part[j].at[n] + 0.1f * middle[n];
+      for (int n = 0; n < before; n++) {
+        const float k = meets_ground(eye, at, &ground[n]);
+        if (k > 1) farthest = fmaxf(farthest, k);
+        else if (k > 0) nearest = fminf(nearest, k);
+      }
+      if (farthest > 1) below += farthest, belows++;
+      else if (nearest < 1) above += nearest, aboves++;
+    }
+  }
+  if (!belows && !aboves) return 0;
+  const Level level = belows >= aboves ? UPPER : LOWER;
+  for (int i = first; i < pieces[now]; i++) grounds[now][i].level = level;
+  const float depth = shadow_depth(gx.bp[map < 4 ? 0x94 + map : 0xb4 + map - 4], frame, cast, ground, before);
+  const float k = level == UPPER ? 1 + depth * (below / (float)belows - 1) : 1 + (1 - depth) * (above / (float)aboves - 1);
+  if (k == 1) return 0;
+  for (int r = 0; r < 2; r++) {
+    for (int i = 0; i < 3; i++) layer.rows[r][i] = cast[r][i] * k;
+    layer.rows[r][3] = cast[r][3] + (1 - k) * dot3(cast[r], eye);
+  }
+  layer.row = row;
+  return layer.on = 1;
+}
+
 static void send_matrices(void) {
   static int moved;
   int written = written_since_sent(XF_PART_MATRICES);
+  if (layer.on) {
+    static float whole[MATRIX_ROWS][WORDS_PER_ROW];
+    memcpy(whole, &gx.xf[XF_MATRICES], sizeof whole);
+    memcpy(whole[layer.row], layer.rows, sizeof layer.rows);
+    gx_constants_send(CONSTANTS_MATRICES, whole, sizeof whole);
+    moved = 1;
+    return;
+  }
   if (gx_blur_step == 1) {
     if (written || moved) gx_constants_send(CONSTANTS_MATRICES, &gx.xf[XF_MATRICES], MATRIX_ROWS * WORDS_PER_ROW * sizeof(uint32_t));
     moved = 0;

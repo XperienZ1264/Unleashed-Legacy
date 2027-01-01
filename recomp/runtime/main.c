@@ -288,8 +288,12 @@ int main(int count, char **arguments) {
 #ifndef NO_DEVELOPER_TOOLS
   if (getenv("WII_RECOMP_CONTROL")) input_start_control_pipe(getenv("WII_RECOMP_CONTROL"));
 #endif
+#ifdef _WIN32
+  win_start_thread(run, STACK_BYTES);
+#else
   pthread_t thread;
   pthread_create(&thread, &attributes, run, 0);
+#endif
   window_run();  // The Mac needs the window on this thread.
   return 0;
 }

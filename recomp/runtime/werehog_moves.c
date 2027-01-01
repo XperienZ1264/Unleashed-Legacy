@@ -7,8 +7,10 @@
 // there is a pole, a door or the like in reach (0x803245dc). With the modern style the button on the
 // right, which otherwise hits, stands for R when pressed then (pad_ps2.c). Enemies have no sign.
 //
-// The dash. The game starts it when the stick is tilted twice. With the modern style the right
-// trigger does instead, held or pressed while he moves, and it goes on until the stick is let go.
+// The dash. The game starts it when the stick is tilted twice, and it goes on until the stick is
+// let go. With the modern style the right trigger starts it too while he moves, and that one goes
+// on for as long as the trigger is held, as on the Xbox 360. Let go of the trigger, he is back at his
+// plain run in a quarter of a second, as the game would hold him to that speed at once.
 //
 // Chip's lines. They are letters by number, so they can be written again with the letters a
 // stage's sheet has. The line on the dash gets new words, and a picture of the trigger, painted
@@ -19,6 +21,7 @@
 // The shoulder buttons. Where the other buttons are signs, his lines on Sonic's quick step, on
 // Super Sonic's and on letting the Werehog loose spell L1 and R1 out, with letters other words use
 // too. They get letters no line shows instead, which pad_icons.c paints with the button or key.
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,7 +35,10 @@
 #include "werehog_moves.h"
 
 // In the part of the Werehog that moves him (the object at 0x8086ebf8, + 2800).
-enum { STATE = 4, STICK_TILTED = 44, TILTED_TWICE = 48, DASHING = 79, STATE_RUNS = 2 };
+enum { STATE = 4, PHASE = 8, STICK_TILTED = 44, TILTED_TWICE = 48, DASHING = 79, SPEED_X = 320, SPEED_Z = 328, STATE_RUNS = 2, PHASE_BRAKES = 10 };
+static const float SLOWS = 0.6f;  // Each thirtieth of a second: from the dash's 12 to the run's 7.5 in a quarter.
+static int by_trigger;  // Whether the trigger started the dash, and not the stick.
+static float slowing;  // The speed he may still have after a dash, or 0.
 
 static uint32_t word(const uint8_t *at) { return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3]; }
 
@@ -50,8 +56,26 @@ int werehog_throws(void) { return pad_ps2_wanted() && (input_buttons(0) & BUTTON
 
 void werehog_dash(uint32_t movement) {
   if (!pad_ps2_werehog_modern()) return;
+  const int held = (input_buttons(0) & BUTTON_WEREHOG_DASH) != 0;
   int dashing = rd32(movement + STATE) == STATE_RUNS && rd8(movement + DASHING);
-  wr32(movement + TILTED_TWICE, !dashing && rd32(movement + STICK_TILTED) && (input_buttons(0) & BUTTON_WEREHOG_DASH));
+  if (dashing) {
+    slowing = 0;
+    if (by_trigger && !held && (int32_t)rd32(movement + PHASE) < PHASE_BRAKES) {
+      slowing = hypotf((float)single_to_double(rd32(movement + SPEED_X)), (float)single_to_double(rd32(movement + SPEED_Z)));
+      wr8(movement + DASHING, 0);
+      dashing = 0;
+    }
+  } else if (rd32(movement + STATE) != STATE_RUNS) slowing = 0;
+  if (dashing && !by_trigger) return;  // The stick's goes as the game has it.
+  const int starts = !dashing && rd32(movement + STICK_TILTED) && (held || rd32(movement + TILTED_TWICE));
+  if (starts) by_trigger = held;
+  wr32(movement + TILTED_TWICE, starts);
+}
+
+double werehog_slows(double most, double step) {
+  slowing -= SLOWS * (float)step;
+  if (slowing <= most) slowing = 0;
+  return slowing > 0 ? slowing : most;
 }
 
 // Each language's letters in the order of the sheet of stage 111, the first being number 10. A

@@ -21,7 +21,7 @@ for n in 'crtbegin_so.o crtend_so.o libc.so libm.so libdl.so'.split(): put(L/n,Z
 put(N/'lib/clang/19/lib/linux/libclang_rt.builtins-aarch64-android.a',Z/'lib/libbuiltins.a')
 sys.path.insert(0,str(A/'src/recomp/translate')); import build_file
 (Z/'banderas.txt').write_text('--target=aarch64-linux-android30 -w -fno-crash-diagnostics -fno-strict-aliasing -fwrapv -fsigned-char -ffp-contract=off -fPIC -march=armv8-a -fvisibility=hidden '+build_file.interface_check(A/'src/recomp/runtime'))
-D=Path('D:/ul-release-140/salida/kit/defaults')
+D=Path('D:/ul-release-150/salida/kit/defaults')
 for n in 'boost-moderno-sonido.wav boost-moderno.ini controllers.ini iconos-partidas.bin muestras-opciones.bin'.split(): put(D/n,Z/'ajustes'/n)
 (Z/'ajustes/opciones-video.ini').write_text((A/'opciones-video.ini').read_text().replace('contador_de_fps = 1','contador_de_fps = 0').rstrip()+'\nalto_rendimiento = 0\n')
 put(H/'shaders.bin',Z/'ajustes/title-data/00010000-52535645/shaders.bin')

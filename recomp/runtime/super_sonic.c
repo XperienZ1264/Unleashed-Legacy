@@ -294,12 +294,20 @@ static void paint(uint32_t at, uint32_t from, uint32_t size, int gold, uint32_t 
     missing[lost++] = t;
   }
   uint64_t keys[MOST_PLACES];
-  for (int k = 0; k < lost; k++) memcpy(&keys[k], missing[k].now + missing[k].probe, 8);
+  // Nearly every place begins with two bytes none of them has, and that is all there is to see of it: it is a whole
+  // memory to go through as the stage's first picture waits.
+  uint8_t begins[65536 / 8] = {0};
+  for (int k = 0; k < lost; k++) memcpy(&keys[k], missing[k].now + missing[k].probe, 8), begins[(keys[k] & 0xffff) >> 3] |= (uint8_t)(1 << (keys[k] & 7));
+  uint8_t *game = host(GAME_FROM);
+  if (host(GAME_TO - 1) != game + (GAME_TO - 1 - GAME_FROM)) game = 0;  // Not in one piece: each place is asked for.
   // Only gold is looked for: what is Sonic's own could as well be another's.
   if (lost && !gold) for (uint32_t here = GAME_FROM; here < GAME_TO; here += PROBE) {
-    uint8_t *p = host(here);
+    uint8_t *p = game ? game + (here - GAME_FROM) : host(here);
     uint64_t key;
     if (!p) break;
+    uint16_t two;
+    memcpy(&two, p, 2);
+    if (!(begins[two >> 3] >> (two & 7) & 1)) continue;
     memcpy(&key, p, 8);
     for (int k = 0; k < lost; k++) {
       const Texture *t = &missing[k];

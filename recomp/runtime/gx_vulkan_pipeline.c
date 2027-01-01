@@ -64,6 +64,7 @@ typedef struct {
 typedef struct {
   PipelineKey key;
   VkPipeline pipeline;  // For one sample a pixel, once needed.
+  VkPipeline shadow;    // For a shadow drawn apart, once needed.
   VkPipeline many;      // For vk.samples of them, once needed, when that's more.
   int used, noted;  // Drawn with in this run, and so told to gx_recipes.c.
 } PipelineSlot;
@@ -110,8 +111,8 @@ static void create_pipeline_layout(void) {
   VkPipelineLayoutCreateInfo info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = SET_COUNT,
                                      .pSetLayouts = vk.set_layouts, .pushConstantRangeCount = 1, .pPushConstantRanges = &clear};
   vk_check(vkCreatePipelineLayout(vk.device, &info, 0, &vk.pipeline_layout), "creating a pipeline layout");
-  VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, GX_CONSTANT_BLOCKS * FRAMES_IN_FLIGHT}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
-  VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FRAMES_IN_FLIGHT + 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+  VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, GX_CONSTANT_BLOCKS * FRAMES_IN_FLIGHT * CONSTANT_SETS}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+  VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = FRAMES_IN_FLIGHT * CONSTANT_SETS + 1, .poolSizeCount = 2, .pPoolSizes = sizes};
   vk_check(vkCreateDescriptorPool(vk.device, &pool, 0, &vk.descriptor_pool), "creating a descriptor pool");
 }
 
@@ -561,7 +562,11 @@ static VkBlendFactor blend_factor(int which) {
   return factors[which];
 }
 
+enum { FOR_SHADOW = 0 };  // In place of a number of samples.
+
 static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
+  const int shadow = samples == FOR_SHADOW;
+  if (shadow) samples = 1;
   static const VkCompareOp tests[] = {
     [GX_TEST_NEVER] = VK_COMPARE_OP_NEVER, [GX_TEST_LESS] = VK_COMPARE_OP_LESS, [GX_TEST_EQUAL] = VK_COMPARE_OP_EQUAL,
     [GX_TEST_LESS_EQUAL] = VK_COMPARE_OP_LESS_OR_EQUAL, [GX_TEST_GREATER] = VK_COMPARE_OP_GREATER, [GX_TEST_NOT_EQUAL] = VK_COMPARE_OP_NOT_EQUAL,
@@ -600,13 +605,15 @@ static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
     .dstAlphaBlendFactor = blend_factor(state->blend_target_alpha), .alphaBlendOp = alpha_operation,
     .colorWriteMask = (state->color_write ? color : 0) | (state->alpha_write ? VK_COLOR_COMPONENT_A_BIT : 0),
   };
+  // All of the new and none of the old is no blending, which spares reading the old.
+  if (shadow && !state->blend_subtract && state->blend_source == GX_FACTOR_ONE && state->blend_target == GX_FACTOR_ZERO) blend.blendEnable = VK_FALSE;
   VkPipelineColorBlendStateCreateInfo blending = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &blend};
   static const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
   VkPipelineDynamicStateCreateInfo dynamic = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dynamics};
   VkGraphicsPipelineCreateInfo info = {
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2, .pStages = stage_info, .pVertexInputState = &input,
     .pInputAssemblyState = &assembly, .pViewportState = &viewport, .pRasterizationState = &raster, .pMultisampleState = &multisample,
-    .pDepthStencilState = &depth, .pColorBlendState = &blending, .pDynamicState = &dynamic, .layout = vk.pipeline_layout, .renderPass = samples > 1 ? vk.render_pass : vk.plain_pass,
+    .pDepthStencilState = &depth, .pColorBlendState = &blending, .pDynamicState = &dynamic, .layout = vk.pipeline_layout, .renderPass = shadow ? vk.shadow_pass : samples > 1 ? vk.render_pass : vk.plain_pass,
   };
   VkPipeline pipeline;
   vk_check(vkCreateGraphicsPipelines(vk.device, pipeline_cache, 1, &info, 0, &pipeline), "creating a pipeline");
@@ -639,11 +646,11 @@ static void grow_pipelines(void) {
   free(old);
 }
 
-static VkPipeline *slot_pipeline(PipelineSlot *slot, int samples) { return samples > 1 ? &slot->many : &slot->pipeline; }
+static VkPipeline *slot_pipeline(PipelineSlot *slot, int samples) { return samples == FOR_SHADOW ? &slot->shadow : samples > 1 ? &slot->many : &slot->pipeline; }
 
 static unsigned resampled;  // Counts vk_pipelines_resample.
-VkPipeline vk_pipeline_find(GxShader shader, const GxRenderState *state, int plain) {
-  int samples = plain ? 1 : vk.samples;
+VkPipeline vk_pipeline_find(GxShader shader, const GxRenderState *state, int shadow) {
+  int samples = shadow ? FOR_SHADOW : vk.samples;
   // Most draws ask for the last draw's pipeline: that answer is kept.
   static struct { GxShader shader; GxRenderState state; VkPipeline pipeline; int samples; unsigned resampled; } last;
   if (last.pipeline && shader == last.shader && samples == last.samples && resampled == last.resampled && !memcmp(state, &last.state, sizeof *state)) return last.pipeline;

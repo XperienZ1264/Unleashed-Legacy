@@ -205,6 +205,24 @@ void win_log_in_background(void) {
   atexit(log_drain);
 }
 
+// A thread whose stack only takes memory as it's used. pthread_create here hands its size
+// over as memory to set aside at once, and the game's own is a whole gigabyte.
+static void *(*started_runs)(void *);
+static DWORD WINAPI started(void *unused) {
+  started_runs(unused);
+  return 0;
+}
+
+void win_start_thread(void *(*run)(void *), size_t stack) {
+  started_runs = run;
+  HANDLE thread = CreateThread(0, stack, started, 0, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+  if (!thread) {
+    fprintf(stderr, "stop: can't start the game's thread (error %lu)\n", GetLastError());
+    ExitProcess(5);
+  }
+  CloseHandle(thread);
+}
+
 #undef rename
 int win_rename(const char *from, const char *to) {
   // Through to the disk before it returns, as files.c's write, flush, then rename expects.

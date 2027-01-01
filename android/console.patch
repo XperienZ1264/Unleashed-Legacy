@@ -1,7 +1,8 @@
-diff -ruN a/recomp/runtime/cpu.h b/recomp/runtime/cpu.h
---- a/recomp/runtime/cpu.h	2027-01-01 03:09:46.198921300 -0300
-+++ b/recomp/runtime/cpu.h	2027-01-01 03:09:46.216936700 -0300
-@@ -300,6 +300,15 @@
+diff --git a/recomp/runtime/cpu.h b/recomp/runtime/cpu.h
+index 183a1d6..befa0ce 100644
+--- a/recomp/runtime/cpu.h
++++ b/recomp/runtime/cpu.h
+@@ -300,6 +300,15 @@ static inline double single_to_double(uint32_t v) {
    if (__builtin_expect((v & 0x7f800000u) == 0x7f800000u, 0)) {
      return as_double((uint64_t)(v & 0x80000000u) << 32 | 0x7ff0000000000000ull | (uint64_t)(v & 0x007fffffu) << 29);
    }
@@ -17,9 +18,10 @@ diff -ruN a/recomp/runtime/cpu.h b/recomp/runtime/cpu.h
    return (double)as_float(v);
  }
  
-diff -ruN a/recomp/runtime/debug.c b/recomp/runtime/debug.c
---- a/recomp/runtime/debug.c	2027-01-01 03:09:46.235229400 -0300
-+++ b/recomp/runtime/debug.c	2027-01-01 03:09:46.255295600 -0300
+diff --git a/recomp/runtime/debug.c b/recomp/runtime/debug.c
+index 334c657..5e060c6 100644
+--- a/recomp/runtime/debug.c
++++ b/recomp/runtime/debug.c
 @@ -19,6 +19,9 @@
  #include <unistd.h>
  #endif
@@ -30,7 +32,7 @@ diff -ruN a/recomp/runtime/debug.c b/recomp/runtime/debug.c
  #include "audio.h"
  #include "cpu.h"
  #include "debug.h"
-@@ -322,6 +325,9 @@
+@@ -322,6 +325,9 @@ void stage_frame(float gap_ms) {
    // whose pictures come from more than one.
    else if (frame_log == 3) fprintf(stderr, "frame %.2f thread %08x\n", (double)gap_ms, rd32(CURRENT_THREAD));
    else if (frame_log) fprintf(stderr, "frame %.2f\n", (double)gap_ms);
@@ -40,10 +42,11 @@ diff -ruN a/recomp/runtime/debug.c b/recomp/runtime/debug.c
    static long switches_before;
    struct rusage usage;
    getrusage(RUSAGE_SELF, &usage);
-diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
---- a/recomp/runtime/gx_vulkan.c	2027-01-01 03:09:46.274311800 -0300
-+++ b/recomp/runtime/gx_vulkan.c	2027-01-01 03:09:46.293327600 -0300
-@@ -144,6 +144,12 @@
+diff --git a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
+index fb102ce..a611f41 100644
+--- a/recomp/runtime/gx_vulkan.c
++++ b/recomp/runtime/gx_vulkan.c
+@@ -156,6 +156,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
  static uint32_t block_bytes[GX_CONSTANT_BLOCKS], block_offsets[GX_CONSTANT_BLOCKS];
  static unsigned blocks_waiting;
  
@@ -56,7 +59,7 @@ diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
  static void window_prepare(void) { glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); }
  
  static void window_ready(struct GLFWwindow *window) { vk_create_instance_and_surface(window); }
-@@ -1908,7 +1914,7 @@
+@@ -1930,7 +1936,7 @@ static void to_display(uint32_t image) {
    TIMELINE_BEGIN("to the display");
    VkResult presented = vkQueuePresentKHR(vk.queue, &info);
    TIMELINE_END("to the display");
@@ -65,7 +68,7 @@ diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
  }
  
  static void show_between(uint64_t when) {
-@@ -2080,6 +2086,10 @@
+@@ -2102,6 +2108,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
  }
  
  static void present(const GxRectangle *from) {
@@ -76,7 +79,7 @@ diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
    closeup_give_up("the picture was shown");
    // Until the window appears (window.c), pictures only count their draws and aren't shown:
    // the window is hidden, and showing them would hold the game to the display's pace.
-@@ -2147,7 +2157,7 @@
+@@ -2169,7 +2179,7 @@ static void present(const GxRectangle *from) {
    VkResult acquired = vk.swapchain && !unshown ? vkAcquireNextImageKHR(vk.device, vk.swapchain, ACQUIRE_TIMEOUT_NS, frame->image_ready, VK_NULL_HANDLE, &image_index) : VK_NOT_READY;
    TIMELINE_END("window picture");
    int showing = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
@@ -85,9 +88,10 @@ diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
    if (showing) {
      vk_window_test_stall(frame->draw);
      blit_to_window(frame->draw, image_index, from);
-diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
---- a/recomp/runtime/gx_vulkan_device.c	2027-01-01 03:09:46.311840500 -0300
-+++ b/recomp/runtime/gx_vulkan_device.c	2027-01-01 03:09:46.330853700 -0300
+diff --git a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
+index 119cd95..fe75025 100644
+--- a/recomp/runtime/gx_vulkan_device.c
++++ b/recomp/runtime/gx_vulkan_device.c
 @@ -4,6 +4,9 @@
  #include "timeline.h"
  #include "gx_between.h"
@@ -98,7 +102,7 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
  #include "video_menu.h"
  
  #include <GLFW/glfw3.h>
-@@ -531,12 +534,38 @@
+@@ -599,12 +602,38 @@ int vk_swapchain_matches_window(void) {
    return !width || !height || (vk.swap_window_width == width && vk.swap_window_height == height);
  }
  
@@ -137,7 +141,7 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
    int width, height;
    window_size(&width, &height);
    VkExtent2D extent = capabilities.currentExtent;
-@@ -552,10 +581,24 @@
+@@ -620,10 +649,24 @@ void vk_create_swapchain(void) {
    VkSwapchainCreateInfoKHR info = {
      .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = vk.surface, .minImageCount = images,
      .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent, .imageArrayLayers = 1,
@@ -163,7 +167,7 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
    for (uint32_t i = 0; i < vk.swap_count; i++) vkDestroySemaphore(vk.device, vk.swap_done[i], 0);
    if (old) vkDestroySwapchainKHR(vk.device, old, 0);
    vk.swap_extent = extent;
-@@ -601,6 +644,32 @@
+@@ -669,6 +712,32 @@ VkDescriptorSet vk_texture_set(Frame *frame) {
  }
  
  // Waits for this frame's last turn on the card, then readies it for another.
@@ -196,15 +200,15 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
  void vk_frame_begin(Frame *frame) {
    if (frame->submitted) {
      TIMELINE_BEGIN("waiting for the chip");
-@@ -608,6 +677,7 @@
+@@ -676,6 +745,7 @@ void vk_frame_begin(Frame *frame) {
      TIMELINE_END("waiting for the chip");
      vk_check(vkResetFences(vk.device, 1, &frame->fence), "resetting a fence");
      frame->submitted = 0;
 +    batch_took(frame);
    }
+   frame->turns++;
    for (int i = 0; i < frame->retired_count; i++) {
-     Retired *old = &frame->retired[i];
-@@ -623,6 +693,7 @@
+@@ -693,6 +763,7 @@ void vk_frame_begin(Frame *frame) {
    vk_check(vkResetCommandPool(vk.device, frame->pool, 0), "resetting commands");
    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
    vk_check(vkBeginCommandBuffer(frame->draw, &begin), "starting commands");
@@ -212,7 +216,7 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
    vk.frame = frame;
  }
  
-@@ -633,6 +704,10 @@
+@@ -703,6 +774,10 @@ void vk_frame_submit(Frame *frame, VkSemaphore wait, VkSemaphore signal) {
      vk_check(vkEndCommandBuffer(frame->upload), "finishing commands");
      buffers[count++] = frame->upload;
    }
@@ -223,13 +227,31 @@ diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.
    vk_check(vkEndCommandBuffer(frame->draw), "finishing commands");
    buffers[count++] = frame->draw;
    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-diff -ruN a/recomp/runtime/letter_shapes.c b/recomp/runtime/letter_shapes.c
---- a/recomp/runtime/letter_shapes.c	2027-01-01 03:09:46.349338800 -0300
-+++ b/recomp/runtime/letter_shapes.c	2027-01-01 03:09:46.368354400 -0300
-@@ -89,6 +89,50 @@
-   pthread_mutex_unlock(&lock);
-   return shape;
+diff --git a/recomp/runtime/letter_shapes.c b/recomp/runtime/letter_shapes.c
+index 705a09c..cd855a9 100644
+--- a/recomp/runtime/letter_shapes.c
++++ b/recomp/runtime/letter_shapes.c
+@@ -72,6 +72,50 @@ static int make_shape(int face, int code, LetterShape *out) {
+   return 1;
  }
+ 
++const LetterShape *letter_shape(int face, int code) {
++  static Kept kept[KEPT];
++  static int count;
++  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++  const uint32_t key = (uint32_t)(face + 1) << 24 | (uint32_t)code;
++  if (code <= 0 || code > 0xffff) return 0;
++  pthread_mutex_lock(&lock);
++  uint32_t at = key * 2654435761u >> 20;
++  while (kept[at].key && kept[at].key != key) at = (at + 1) % KEPT;
++  if (!kept[at].key && count < KEPT * 3 / 4) {
++    if (!make_shape(face, code, &kept[at].shape)) kept[at].shape.advance = -1;
++    kept[at].key = key, count++;
++  }
++  const LetterShape *shape = kept[at].key && kept[at].shape.advance >= 0 ? &kept[at].shape : 0;
++  pthread_mutex_unlock(&lock);
++  return shape;
++}
 +#elif defined(__ANDROID__)
 +enum { EM = 160, KEPT = 4096, FULL = 255 };
 +typedef struct { uint32_t key; LetterShape shape; } Kept;
@@ -257,29 +279,13 @@ diff -ruN a/recomp/runtime/letter_shapes.c b/recomp/runtime/letter_shapes.c
 +  return 1;
 +}
 +
-+const LetterShape *letter_shape(int face, int code) {
-+  static Kept kept[KEPT];
-+  static int count;
-+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-+  const uint32_t key = (uint32_t)(face + 1) << 24 | (uint32_t)code;
-+  if (code <= 0 || code > 0xffff) return 0;
-+  pthread_mutex_lock(&lock);
-+  uint32_t at = key * 2654435761u >> 20;
-+  while (kept[at].key && kept[at].key != key) at = (at + 1) % KEPT;
-+  if (!kept[at].key && count < KEPT * 3 / 4) {
-+    if (!make_shape(face, code, &kept[at].shape)) kept[at].shape.advance = -1;
-+    kept[at].key = key, count++;
-+  }
-+  const LetterShape *shape = kept[at].key && kept[at].shape.advance >= 0 ? &kept[at].shape : 0;
-+  pthread_mutex_unlock(&lock);
-+  return shape;
-+}
- #else
- const LetterShape *letter_shape(int face, int code) { (void)face; (void)code; return 0; }  // Only written on Windows for now (ui_canvas.c).
- enum { FULL = 128 };
-diff -ruN a/recomp/runtime/map_screens_words.h b/recomp/runtime/map_screens_words.h
---- a/recomp/runtime/map_screens_words.h	2027-01-01 03:09:46.386753900 -0300
-+++ b/recomp/runtime/map_screens_words.h	2027-01-01 03:09:46.405773300 -0300
+ const LetterShape *letter_shape(int face, int code) {
+   static Kept kept[KEPT];
+   static int count;
+diff --git a/recomp/runtime/map_screens_words.h b/recomp/runtime/map_screens_words.h
+index fdb4361..1b6e4a9 100644
+--- a/recomp/runtime/map_screens_words.h
++++ b/recomp/runtime/map_screens_words.h
 @@ -1,6 +1,10 @@
  // The words of the port's own screens over the world map (map_screens.c), in the order of
  // WORDS_JAPANESE and on (options_words.h).
@@ -291,9 +297,10 @@ diff -ruN a/recomp/runtime/map_screens_words.h b/recomp/runtime/map_screens_word
  
  typedef enum {
    MAP_REGIONS, MAP_STAGES, MAP_DETAIL, MAP_SUMMARY, MAP_ALL, MAP_ACTS, MAP_MISSIONS, MAP_MISSION, MAP_BOSS, MAP_ACT, MAP_RANK, MAP_RECORD, MAP_NO_RECORD, MAP_MEDALS, MAP_WITH_SONIC, MAP_WITH_WEREHOG,
-diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
---- a/recomp/runtime/options_menu.c	2027-01-01 03:09:46.425277300 -0300
-+++ b/recomp/runtime/options_menu.c	2027-01-01 03:09:46.444706700 -0300
+diff --git a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
+index f0e9892..cd0ff0d 100644
+--- a/recomp/runtime/options_menu.c
++++ b/recomp/runtime/options_menu.c
 @@ -29,6 +29,9 @@
  #include "savestate.h"
  #include "timeline.h"
@@ -304,7 +311,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
  
  #define state options_state
  
-@@ -39,6 +42,15 @@
+@@ -39,6 +42,15 @@ enum { TABS = 4, NO_ROW = -1 };
  // The screen is gone once the title misses calling for this long.
  static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS = 300000000ull, MAP_LEAVE_NS = 180000000ull, MAP_BUSY_NS = 3000000000ull, REPEAT_AFTER_NS = 380000000ull, REPEAT_NS = 90000000ull;
  
@@ -320,7 +327,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
  static const OptionRow tab_rows[TABS][24] = {
    {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
    {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
-@@ -46,6 +58,7 @@
+@@ -46,6 +58,7 @@ static const OptionRow tab_rows[TABS][24] = {
    {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
     ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
  };
@@ -328,7 +335,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
  static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
  enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 48 };
  
-@@ -131,14 +144,23 @@
+@@ -131,14 +144,23 @@ static const struct { int style, older; const char *name; } icon_sets[] = {
    {PAD_ICONS_XBOX, 0, "XBOX"}, {PAD_ICONS_PLAYSTATION, 0, "PLAYSTATION 5"}, {PAD_ICONS_PLAYSTATION, 1, "PLAYSTATION 4"},
    {PAD_ICONS_SWITCH, 0, "NINTENDO PRO"}, {PAD_ICONS_SWITCH, 1, "WII CLASSIC"}, {PAD_ICONS_KEYBOARD, 0, 0},
  };
@@ -353,7 +360,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
  static int format_place(void) {
    for (int i = 0; i < FORMATS; i++) if (formats[i] == state.format) return i;
    return 0;
-@@ -195,7 +217,13 @@
+@@ -195,7 +217,13 @@ static Value value_of(const Item *item) {
    case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
    case ROW_EFFECTS: v.level = state.effects * 10; break;
    case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
@@ -367,7 +374,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
    case ROW_WINDOW: {
      int width, height;
      if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
-@@ -343,15 +371,26 @@
+@@ -343,15 +371,26 @@ static int change(OptionRow row, int step, int round) {
    case ROW_SCALE: if (!change_scale(step, round)) return 0; break;
    case ROW_FULLSCREEN: state.fullscreen = !window_fullscreen(); window_request_fullscreen(state.fullscreen); break;
    case ROW_VSYNC: state.vsync = !state.vsync; options_vsync_changed(); break;
@@ -395,7 +402,7 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
      if (!stepped(&state.samples, step, 0, to, round)) return 0;
      gx_samples_wanted = 1 << state.samples;
      break;
-@@ -785,7 +824,7 @@
+@@ -785,7 +824,7 @@ static int draw(void) {
      draw_figure(c, item, &value);
      Area p = right_panel();
      float y = p.y + 296;
@@ -404,9 +411,10 @@ diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
      y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
      if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
      if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
-diff -ruN a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
---- a/recomp/runtime/options_state.h	2027-01-01 03:09:46.462727700 -0300
-+++ b/recomp/runtime/options_state.h	2027-01-01 03:09:46.481249400 -0300
+diff --git a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
+index f033d41..3c8d38c 100644
+--- a/recomp/runtime/options_state.h
++++ b/recomp/runtime/options_state.h
 @@ -6,13 +6,21 @@
  #include "video_menu.h"
  
@@ -429,7 +437,7 @@ diff -ruN a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
  typedef struct {
    int frame_rate, scale_numerator, scale_denominator, scale_percent, format, smooth, sharpness, brightness, contrast, saturation, lines, textures, samples, samples_alpha,
        light, shadows, blur, films;
-@@ -42,6 +50,10 @@
+@@ -42,6 +50,10 @@ typedef struct {
    int format, smooth, sharpness, brightness, contrast, saturation, lines;  // In tenths; brightness, contrast and saturation leave it as it is at 10.
    int textures;                            // The least anisotropic filtering, as a power of two: 0 leaves the game's.
    int counter;
@@ -440,10 +448,11 @@ diff -ruN a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
    int modern_sonic;                        // SONIC_ORIGINAL, SONIC_MODERN or SONIC_SUPER (video_menu.h); kept in boost-moderno.ini.
    int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
    int japanese_voices, no_subtitles;
-diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
---- a/recomp/runtime/options_words.c	2027-01-01 03:09:46.501783700 -0300
-+++ b/recomp/runtime/options_words.c	2027-01-01 03:09:46.521799300 -0300
-@@ -27,6 +27,8 @@
+diff --git a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
+index 5b1825f..75eb34c 100644
+--- a/recomp/runtime/options_words.c
++++ b/recomp/runtime/options_words.c
+@@ -27,6 +27,8 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wählt, welche Tasten das Spiel anzeigt. Bei Benutzung der Tastatur erscheinen deren Tasten von selbst.",
       "Sceglie quali tasti mostra il gioco. Usando la tastiera, compaiono da soli i suoi tasti.",
       "Elige qué botones muestra el juego. Al usar el teclado aparecen solas sus teclas."}},
@@ -452,7 +461,7 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [ROW_QUICK] = {{"QTEのボタン", "QTE Buttons", "Boutons des QTE", "QTE-Tasten", "Tasti dei QTE", "Botones de los QTE"},
      {"QTEで押すボタンの順番を選びます。Wii版か、PlayStation 2版と同じ順番です。キーボードでは変わりません。",
       "Chooses which buttons quick-time events ask for, and in what order: the Wii version's or the PlayStation 2 version's. The keyboard's stay as they are.",
-@@ -102,6 +104,10 @@
+@@ -102,6 +104,10 @@ const RowWords row_words[OPTION_ROWS] = {
       "Automatisch füllt das Fenster. Original behält das Format des Spiels bei. Der Rest bleibt schwarz.",
       "Automatico riempie la finestra. Originale mantiene il formato del gioco. Il resto rimane nero.",
       "Automático llena la ventana. Original conserva la forma para la que se dibujó el juego. Lo que sobra queda en negro."}},
@@ -463,7 +472,7 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [ROW_SCALE] = {{"解像度スケール", "Resolution Scale", "Échelle de résolution", "Auflösungsskala", "Scala di risoluzione", "Escala de resolución"},
      {"ウィンドウに対する描画解像度です。高いほど鮮明ですが、グラフィックカードの負荷が増えます。最大はWiiの5倍です。",
       "How finely the game is drawn, against the window's size. Higher is sharper and asks more of the graphics card. The most is five times the Wii's.",
-@@ -109,6 +115,7 @@
+@@ -109,6 +115,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wie fein das Spiel gezeichnet wird, gemessen am Fenster. Höher ist schärfer und fordert die Grafikkarte mehr. Höchstens das Fünffache der Wii.",
       "Quanto è fine l'immagine rispetto alla finestra. Più alta è, più è nitida e più pesa sulla scheda video. Al massimo cinque volte la Wii.",
       "Con cuánto detalle se dibuja el juego respecto de la ventana. Más alto es más nítido y exige más a la tarjeta gráfica. El máximo es cinco veces el de Wii."}},
@@ -471,7 +480,7 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [ROW_FULLSCREEN] = {{"フルスクリーン", "Full Screen", "Plein écran", "Vollbild", "Schermo intero", "Pantalla completa"},
      {"画面全体に表示します。F11でも切り替えられます。", "Uses the whole screen. F11 switches it too.", "Utilise tout l'écran. F11 fait de même.",
       "Nutzt den ganzen Bildschirm. Auch mit F11.", "Usa tutto lo schermo. Anche con F11.", "Usa toda la pantalla. También se cambia con F11."}},
-@@ -116,6 +123,12 @@
+@@ -116,6 +123,12 @@ const RowWords row_words[OPTION_ROWS] = {
      {"画面のちらつきや横ずれを防ぎます。オフにすると反応が少し速くなります。", "Keeps the picture from tearing. Without it the game answers slightly sooner.",
       "Évite que l'image se déchire. Sans elle, le jeu répond un peu plus vite.", "Verhindert Bildrisse. Ohne reagiert das Spiel etwas schneller.",
       "Evita che l'immagine si spezzi. Senza, il gioco risponde un po' prima.", "Evita que la imagen se corte. Sin él, el juego responde un poco antes."}},
@@ -484,7 +493,7 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [ROW_FPS] = {{"FPS上限", "FPS Limit", "Limite de FPS", "FPS-Limit", "Limite FPS", "Límite de FPS"},
      {"1秒間のコマ数、30から60まで。すぐに変わります。",
       "Pictures a second, 30 to 60, changed at once. Higher is smoother.",
-@@ -123,6 +136,7 @@
+@@ -123,6 +136,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Bilder pro Sekunde, 30 bis 60, sofort. Höher ist flüssiger.",
       "Fotogrammi al secondo, da 30 a 60, subito. Più alto è più fluido.",
       "Cuadros por segundo, de 30 a 60, al instante. Más alto es más fluido."}},
@@ -492,7 +501,7 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [ROW_BRIGHTNESS] = {{"明るさ", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
      {"画面の明るさです。100%がゲーム本来の明るさです。", "How bright the picture is. 100% is the game's own.", "Luminosité de l'image. 100 % est celle du jeu.",
       "Helligkeit des Bildes. 100 % ist die des Spiels.", "Luminosità dell'immagine. 100% è quella del gioco.", "El brillo de la imagen. 100% es el propio del juego."}},
-@@ -230,12 +244,19 @@
+@@ -230,12 +244,19 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
      "So nah wie möglich an der Wii: ihre Auflösung, 30 FPS und keine Verbesserungen.",
      "Il più vicino possibile alla Wii: la sua risoluzione, 30 FPS e nessun miglioramento.",
      "Lo más parecido a la Wii: su resolución, 30 FPS y sin mejoras gráficas."},
@@ -512,10 +521,11 @@ diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
    [SAY_PRESET_CUSTOM] = {"カスタム", "CUSTOM", "PERSONNALISÉ", "EIGENE", "PERSONALE", "PERSONALIZADO"},
    [SAY_CUSTOM] = {"カスタム", "CUSTOM", "PERSO", "EIGENE", "PERSONALIZZATA", "PROPIA"},
    [SAY_LATER] = {"この項目はまだ使えません。", "Not available yet.", "Pas encore disponible.", "Noch nicht verfügbar.", "Non ancora disponibile.", "Todavía no está disponible."},
-diff -ruN a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
---- a/recomp/runtime/options_words.h	2027-01-01 03:09:46.540818800 -0300
-+++ b/recomp/runtime/options_words.h	2027-01-01 03:09:46.559814600 -0300
-@@ -5,9 +5,9 @@
+diff --git a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
+index 12e4107..5d53980 100644
+--- a/recomp/runtime/options_words.h
++++ b/recomp/runtime/options_words.h
+@@ -5,9 +5,9 @@ enum { WORDS_JAPANESE, WORDS_ENGLISH, WORDS_FRENCH, WORDS_GERMAN, WORDS_ITALIAN,
  
  typedef enum {
    ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES,
@@ -527,7 +537,7 @@ diff -ruN a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
    HEAD_QUALITY, ROW_MSAA, ROW_ALPHA, ROW_SMOOTH, ROW_TEXTURES,
    HEAD_SHADOWS, ROW_SHADOWS, ROW_GI,
    HEAD_EFFECTS, ROW_BLUR, ROW_FILMS,
-@@ -22,7 +22,7 @@
+@@ -22,7 +22,7 @@ typedef enum {
    SAY_SYSTEM, SAY_CONTROLS, SAY_AUDIO, SAY_VIDEO,  // The tabs, in order.
    SAY_CHANGE, SAY_SELECT, SAY_BACK, SAY_YES, SAY_NO, SAY_ORIGINAL, SAY_MODERN, SAY_IMPROVED, SAY_AUTO, SAY_MONO, SAY_STEREO, SAY_SURROUND, SAY_HEADPHONES,
    SAY_CONFIGURE, SAY_KEYBOARD, SAY_CUSTOM, SAY_LATER, SAY_KEYS_FOR, SAY_KEYS_ABOUT, SAY_KEYS_RESET, SAY_KEYS_RESET_ABOUT, SAY_PRESS, SAY_PRESS_ABOUT,
@@ -536,10 +546,11 @@ diff -ruN a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
  } OptionSay;
  extern const char *const says[SAY_COUNT][WORDS_LANGUAGES];
  
-diff -ruN a/recomp/runtime/pads.c b/recomp/runtime/pads.c
---- a/recomp/runtime/pads.c	2027-01-01 03:09:46.578831800 -0300
-+++ b/recomp/runtime/pads.c	2027-01-01 03:09:46.600502400 -0300
-@@ -158,8 +158,60 @@
+diff --git a/recomp/runtime/pads.c b/recomp/runtime/pads.c
+index e466318..bf7e7ba 100644
+--- a/recomp/runtime/pads.c
++++ b/recomp/runtime/pads.c
+@@ -158,8 +158,60 @@ static void enable_sensor(Pad *pad, SDL_SensorType type) {
    if (SDL_GamepadHasSensor(pad->gamepad, type)) SDL_SetGamepadSensorEnabled(pad->gamepad, type, true);
  }
  
@@ -600,7 +611,7 @@ diff -ruN a/recomp/runtime/pads.c b/recomp/runtime/pads.c
    Pad *pad = 0;
    for (int i = 0; i < PADS && !pad; i++) {
      if (!pads[i].gamepad) pad = &pads[i];
-@@ -223,6 +275,9 @@
+@@ -223,6 +275,9 @@ static void pad_removed(SDL_JoystickID id) {
    // The player's remote lets go of everything, and leaves unless a keyboard or mouse keeps it.
    input_pad_buttons(player, 0);
    int keys = player == 0 && pad_icons_keys_now() && key_map_wanted();  // Sonic Unleashed's, in use when it went off.
@@ -610,7 +621,7 @@ diff -ruN a/recomp/runtime/pads.c b/recomp/runtime/pads.c
    if (!keys && !(controllers_player(player)->sources & (SOURCE_KEYBOARD | SOURCE_MOUSE))) input_connect(player, 0);
    fprintf(stderr, "controllers: player %d's %s disconnected\n", player + 1, pad->name);
  }
-@@ -555,6 +610,9 @@
+@@ -555,6 +610,9 @@ void pads_poll(void) {
    pthread_mutex_unlock(&command_lock);
    for (int i = 0; i < count; i++) run_virtual(taken[i]);
    virtual_sensors();
@@ -620,9 +631,10 @@ diff -ruN a/recomp/runtime/pads.c b/recomp/runtime/pads.c
    SDL_UpdateGamepads();
    SDL_Event event;
    while (SDL_PollEvent(&event)) {
-diff -ruN a/recomp/runtime/player_env.c b/recomp/runtime/player_env.c
---- a/recomp/runtime/player_env.c	2027-01-01 03:09:46.620484600 -0300
-+++ b/recomp/runtime/player_env.c	2027-01-01 03:09:46.639498700 -0300
+diff --git a/recomp/runtime/player_env.c b/recomp/runtime/player_env.c
+index 92de142..fff39d7 100644
+--- a/recomp/runtime/player_env.c
++++ b/recomp/runtime/player_env.c
 @@ -8,7 +8,7 @@
  char *getenv(const char *name);
  
@@ -632,9 +644,10 @@ diff -ruN a/recomp/runtime/player_env.c b/recomp/runtime/player_env.c
      "WII_RECOMP_GAPS", "WII_RECOMP_REMOTE_SLOTS", "WII_RECOMP_REMOTES", "WII_RECOMP_CONTROLLERS", "WII_RECOMP_CERTIFICATES", "WII_RECOMP_MEMORY_CARD_A",
      "WII_RECOMP_SHOP_SERVER", "HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "PATH", "VK_DRIVER_FILES"};
    for (unsigned i = 0; i < sizeof known / sizeof *known; i++) if (!strcmp(name, known[i])) return getenv(name);
-diff -ruN a/recomp/runtime/threads.c b/recomp/runtime/threads.c
---- a/recomp/runtime/threads.c	2027-01-01 03:09:46.658937500 -0300
-+++ b/recomp/runtime/threads.c	2027-01-01 03:09:46.679960000 -0300
+diff --git a/recomp/runtime/threads.c b/recomp/runtime/threads.c
+index f107cf6..320628e 100644
+--- a/recomp/runtime/threads.c
++++ b/recomp/runtime/threads.c
 @@ -3,7 +3,7 @@
  #define _XOPEN_SOURCE 700
  #include <stdio.h>
@@ -644,7 +657,7 @@ diff -ruN a/recomp/runtime/threads.c b/recomp/runtime/threads.c
  #include <ucontext.h>
  #endif
  
-@@ -55,6 +55,29 @@
+@@ -55,6 +55,29 @@ __attribute__((noreturn)) void context_resume(const CallerRegisters *context);
  typedef struct {
    uint64_t x19_to_x30[12], stack, d8_to_d15[8], padding;
  } CallerRegisters;
@@ -674,7 +687,7 @@ diff -ruN a/recomp/runtime/threads.c b/recomp/runtime/threads.c
  #elif defined(__x86_64__)
  #define RECORDS_CALLER 1
  typedef struct {
-@@ -338,6 +361,29 @@
+@@ -338,6 +361,29 @@ static void start_fresh(Slot *slot, uint32_t pc) {
    running = slot;
    start_on_stack(top, top - FIRST_COMMIT, stack);
  }
@@ -704,26 +717,14 @@ diff -ruN a/recomp/runtime/threads.c b/recomp/runtime/threads.c
  #else
  static void free_stack(Slot *slot) {
    if (slot->stack && !stack_in_use(slot)) free(slot->stack);
-diff -ruN a/recomp/runtime/ui_canvas.c b/recomp/runtime/ui_canvas.c
---- a/recomp/runtime/ui_canvas.c	2027-01-01 03:09:46.702998000 -0300
-+++ b/recomp/runtime/ui_canvas.c	2027-01-01 03:09:46.725921600 -0300
-@@ -343,6 +343,71 @@
-   free(glyphs.cover);
-   return width / k;
+diff --git a/recomp/runtime/ui_canvas.c b/recomp/runtime/ui_canvas.c
+index 04aa6fb..c2695de 100644
+--- a/recomp/runtime/ui_canvas.c
++++ b/recomp/runtime/ui_canvas.c
+@@ -291,6 +291,71 @@ float ui_text_width(const char *text, const UiTextStyle *style) {
+   return (float)size.cx;
  }
-+#elif defined(__ANDROID__)
-+// Drawn by Android's own Canvas (port/letras.c).
-+typedef struct { int width, height; uint8_t *cover; } Glyphs;
-+uint8_t *letras_text(const char *text, int size, int kind, int pad, int *width, int *height);
-+int letras_width(const char *text, int size, int kind);
-+static int kind_of(const UiTextStyle *style) { return !!style->bold | !!style->condensed << 1 | !!style->plain << 2 | !!style->japanese << 3; }
-+static Glyphs draw_glyphs(const char *text, const UiTextStyle *style, int pad) {
-+  Glyphs out = {0};
-+  out.cover = letras_text(text, (int)lrintf(style->size), kind_of(style), pad, &out.width, &out.height);
-+  return out;
-+}
-+float ui_text_width(const char *text, const UiTextStyle *style) { return (float)letras_width(text, (int)lrintf(style->size), kind_of(style)); }
-+
+ 
 +float ui_text(UiCanvas *canvas, float x, float y, const char *text, const UiTextStyle *asked) {
 +  float k = scale_of(canvas);
 +  UiTextStyle scaled = *asked;
@@ -776,12 +777,26 @@ diff -ruN a/recomp/runtime/ui_canvas.c b/recomp/runtime/ui_canvas.c
 +  free(glyphs.cover);
 +  return width / k;
 +}
- #else
- // Elsewhere there's no system text drawing to lean on yet, so the menu shows its shapes
- // only, and says so once.
-diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
---- a/recomp/runtime/video_menu.c	2027-01-01 03:09:46.747452600 -0300
-+++ b/recomp/runtime/video_menu.c	2027-01-01 03:09:46.766475700 -0300
++#elif defined(__ANDROID__)
++// Drawn by Android's own Canvas (port/letras.c).
++typedef struct { int width, height; uint8_t *cover; } Glyphs;
++uint8_t *letras_text(const char *text, int size, int kind, int pad, int *width, int *height);
++int letras_width(const char *text, int size, int kind);
++static int kind_of(const UiTextStyle *style) { return !!style->bold | !!style->condensed << 1 | !!style->plain << 2 | !!style->japanese << 3; }
++static Glyphs draw_glyphs(const char *text, const UiTextStyle *style, int pad) {
++  Glyphs out = {0};
++  out.cover = letras_text(text, (int)lrintf(style->size), kind_of(style), pad, &out.width, &out.height);
++  return out;
++}
++float ui_text_width(const char *text, const UiTextStyle *style) { return (float)letras_width(text, (int)lrintf(style->size), kind_of(style)); }
++
+ float ui_text(UiCanvas *canvas, float x, float y, const char *text, const UiTextStyle *asked) {
+   float k = scale_of(canvas);
+   UiTextStyle scaled = *asked;
+diff --git a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
+index a36363b..7d14919 100644
+--- a/recomp/runtime/video_menu.c
++++ b/recomp/runtime/video_menu.c
 @@ -15,6 +15,9 @@
  #include "key_map.h"
  #include "options_menu.h"
@@ -802,7 +817,7 @@ diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
                                .battle_music = 1, .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
  #define settings options_state
  #define lock options_lock
-@@ -105,7 +111,11 @@
+@@ -105,7 +111,11 @@ int video_settings_werehog(void) { return settings.werehog && werehog_360test ?
  int video_settings_blur(void) { return settings.blur; }
  
  // The ready-made graphics: everything that sets how the game looks, put into effect together.
@@ -814,7 +829,7 @@ diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
  enum { LOOKS = sizeof(OptionsLooks) / sizeof(int) };
  
  static OptionsLooks looks_now(void) {
-@@ -152,6 +162,16 @@
+@@ -152,6 +162,16 @@ void options_preset_set(int preset) {
    OptionsLooks looks = settings.own;
    if (preset == PRESET_WII) {
      looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 1, .scale_denominator = 1, .format = VIDEO_FORMAT_ORIGINAL, .brightness = 10, .contrast = 10, .saturation = 10};
@@ -831,7 +846,7 @@ diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
    } else if (preset == PRESET_ULTRA) {  // The shape, colors and sharpness are taste rather than quality: they stay the player's.
      looks.frame_rate = OPTIONS_MOST_FPS, looks.lines = 0, looks.textures = MOST_TEXTURES, looks.shadows = MOST_SHADOWS;
      looks.smooth = looks.samples_alpha = looks.light = looks.blur = looks.films = 1;
-@@ -181,7 +201,16 @@
+@@ -181,7 +201,16 @@ void video_settings_load(void) {
      while (fgets(line, sizeof line, file)) {
        int value;
        // pantalla_completa isn't read: the game always starts over the whole screen.
@@ -849,7 +864,7 @@ diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
        else if (sscanf(line, "volumen = %d", &value) == 1) settings.volume = value < 0 ? 0 : value > 100 ? 10 : value / 10;
        else if (sscanf(line, "sincronizacion_vertical = %d", &value) == 1) settings.vsync = value != 0;
        else if (sscanf(line, "formato_de_imagen = %d", &value) == 1) settings.format = clamped(value, 0, VIDEO_FORMATS - 1);
-@@ -262,6 +291,9 @@
+@@ -262,6 +291,9 @@ void options_save(void) {
    fprintf(file, "volumen_musica = %d\nvolumen_efectos = %d\ndesenfoque_mejorado = %d\nvoces = %s\nsubtitulos = %d\n", settings.music * 10,
            settings.effects * 10, settings.blur, settings.japanese_voices ? "japones" : "ingles", !settings.no_subtitles);
    fprintf(file, "antialiasing_msaa = %d\nantialiasing_transparencias = %d\nfiltro_gi_bicubico = %d\n", settings.samples ? 1 << settings.samples : 0, settings.samples_alpha, settings.light);

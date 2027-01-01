@@ -26,6 +26,7 @@
 #include "modern_kick.h"
 #include "own_pose.h"
 #include "pad_ps2.h"
+#include "video_menu.h"
 
 enum { MARK = 0x4d4f5554, MOST_LIST = 2208, LIST_END = 8, MUZZLE = 149, PAIRS = 5, EYE = 17, WHITES = 36, SKINNED = 2, FLOATS = 7 };
 // Beside the list: what it is, the side the mouth is on, how open it is, whether the eyes are closed, and how all of it was.
@@ -310,4 +311,22 @@ uint32_t modern_face_shown(uint32_t shown, uint32_t first) {
   if (!posed || first + SMILES > 31) return shown;
   posed = 0, wanted = shown >> (first + SMILES) & 1;
   return (shown & ~(3u << (first + PLAIN))) | 1u << (first + SMILES);
+}
+
+// The model's pieces have a number, more than 0 for those that take turns such as his hands, and the bits of what is shown start
+// at `first`. The game asks about each when it draws him, and for his shadow it doesn't, so there he has all his hands at once.
+enum { MODEL_SHOWN = 480, SHOWN_BITS = 4, SHOWN_FIRST = 8, SHOWN_ON = 12, PIECE_LOOKS = 28, LOOKS_NUMBER = 88 };
+static uint32_t shadow_shows;
+void modern_shadow_of(uint32_t model) {
+  const int on = in_memory(model) && video_settings_frame_rate() > 30;
+  shadow_shows = on && read_word(model + MODEL_SHOWN + SHOWN_ON) ? model + MODEL_SHOWN : 0;
+}
+int modern_shadow_hides(uint32_t piece) {
+  if (!shadow_shows) return 0;
+  const uint32_t looks = in_memory(piece) ? read_word(piece + PIECE_LOOKS) : 0, kind = in_memory(looks) ? read_word(looks) : 0;
+  if (kind != 0x1ffff && kind != 0x3ffff && kind != 0x7ffff && kind != 0xfffff && kind != 0x1fffff) return 0;
+  const uint32_t values = read_word(looks + 4);
+  if (!in_memory(values) || !(read_word(values) & 0x80000000u)) return 0;
+  const uint32_t number = read_word(values + LOOKS_NUMBER) & 0xff, bit = number + read_word(shadow_shows + SHOWN_FIRST);
+  return number && (bit > 31 || !(read_word(shadow_shows + SHOWN_BITS) >> bit & 1));
 }

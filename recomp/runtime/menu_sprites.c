@@ -23,6 +23,15 @@ UiCanvas *menu_sprite_renew(MenuSprite *s, uint64_t key, float w, float h, float
   return s->canvas.pixels ? &s->canvas : 0;
 }
 
+// A pixel's four values, worked on at once.
+typedef uint32_t Four __attribute__((vector_size(16)));
+typedef uint8_t FourBytes __attribute__((vector_size(4)));
+static inline Four four(const uint8_t *pixel) {
+  FourBytes bytes;
+  memcpy(&bytes, pixel, 4);
+  return __builtin_convertvector(bytes, Four);
+}
+
 // Lays a sprite with its corner at x and y, `size` times as large, `alpha` of it showing and
 // `light` added to it. Only the lines from `high` to `low` of the picture are drawn on.
 void menu_sprite_lay(UiCanvas *to, const MenuSprite *s, float x, float y, float scale, float size, float alpha, float light) {
@@ -41,25 +50,26 @@ void menu_sprite_lay(UiCanvas *to, const MenuSprite *s, float x, float y, float 
     if (v0 >= from->height) break;
     const uint8_t *upper = from->pixels + (size_t)v0 * from->width * 4, *under = from->pixels + (size_t)v1 * from->width * 4;
     for (int i = x0; i < x1; i++, out += 4) {
-      uint32_t c[4];
+      Four c;
       if (whole) {
         const uint8_t *p = upper + (size_t)i * 4;
         if (!p[3]) continue;
         if (p[3] == 255 && part == 256 && !more) { memcpy(out, p, 4); continue; }
-        for (int k = 0; k < 4; k++) c[k] = p[k];
+        c = four(p);
       } else {
         uint32_t u = (uint32_t)i * step;
         int u0 = (int)(u >> 16), u1 = u0 + 1 < from->width ? u0 + 1 : u0;
         uint32_t fu = u >> 8 & 255;
         if (u0 >= from->width) break;
-        for (int k = 0; k < 4; k++)
-          c[k] = ((upper[u0 * 4 + k] * (256 - fu) + upper[u1 * 4 + k] * fu) * (256 - fv) + (under[u0 * 4 + k] * (256 - fu) + under[u1 * 4 + k] * fu) * fv) >> 16;
+        c = ((four(upper + u0 * 4) * (256 - fu) + four(upper + u1 * 4) * fu) * (256 - fv) + (four(under + u0 * 4) * (256 - fu) + four(under + u1 * 4) * fu) * fv) >> 16;
         if (!c[3]) continue;
       }
-      if (more) for (int k = 0; k < 3; k++) c[k] += (c[3] - c[k]) * more >> 8;
-      for (int k = 0; k < 4; k++) c[k] = c[k] * part >> 8;
+      if (more) c += ((c[3] - c) * more >> 8) & (Four){~0u, ~0u, ~0u, 0};
+      c = c * part >> 8;
       uint32_t keep = 256 - c[3] - (c[3] >> 7);
-      for (int k = 0; k < 4; k++) { uint32_t sum = c[k] + (out[k] * keep >> 8); out[k] = (uint8_t)(sum > 255 ? 255 : sum); }
+      Four sum = c + (four(out) * keep >> 8), over = (Four)(sum > 255);
+      FourBytes bytes = __builtin_convertvector((sum & ~over) | (over & 255), FourBytes);
+      memcpy(out, &bytes, 4);
     }
   }
 }

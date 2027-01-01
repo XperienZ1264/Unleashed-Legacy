@@ -20,7 +20,7 @@ One APK with no game in it. It asks for the player's own Wii disc image, and the
 - [Python 3.14.2 for Android](https://www.python.org/ftp/python/3.14.2/), unchanged. SHA-256: `d842ed92a662e41f8008ad2ec6b0cb36e5872c64f073f5abfce7f8279a1c761c`.
 - [SDL 3.4.16](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.16), its Android package, unchanged.
 - Android NDK r28c, with its shaderc built by `ndk-build`, and the Android SDK's build tools 36.
-- From this port's own Windows release 1.4.0: `kit/hints` (which functions run in play, by address) and `kit/defaults` (the port's own pictures and sound).
+- From this port's own Windows release 1.5.0: `kit/hints` (which functions run in play, by address) and `kit/defaults` (the port's own pictures and sound).
 
 ## Building it
 

@@ -11,10 +11,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VERTEX_RING_BYTES (32u * 1024u * 1024u)
-#define CONSTANT_RING_BYTES (16u * 1024u * 1024u)
-#define INDEX_RING_BYTES (4u * 1024u * 1024u)
-#define STAGING_RING_BYTES (64u * 1024u * 1024u)
+// A frame's shares of memory start small and double when a picture needs more, up to what
+// every frame once had from the start: 116 MB in each of four, of which a game used a few.
+enum { RING_VERTICES, RING_CONSTANTS, RING_INDICES, RING_STAGING, RING_KINDS };
+static const struct { VkBufferUsageFlags usage; uint32_t first, most; const char *name; } ring_kinds[RING_KINDS] = {
+  [RING_VERTICES] = {VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 4u << 20, 32u << 20, "vertices"},
+  [RING_CONSTANTS] = {VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 1u << 20, 16u << 20, "constants"},
+  [RING_INDICES] = {VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 1u << 20, 4u << 20, "indices"},
+  [RING_STAGING] = {VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 8u << 20, 64u << 20, "uploads"},
+};
+static VkDeviceSize ring_bytes[RING_KINDS];  // What one frame needed, the others get as their turn comes.
+enum { QUIET_TURNS = 600 };  // Turns with few uploads before a level's start gives back what it took for them.
 #define VALIDATION_LAYER "VK_LAYER_KHRONOS_validation"
 #define PORTABILITY_ENUMERATION "VK_KHR_portability_enumeration"
 #define PORTABILITY_SUBSET "VK_KHR_portability_subset"
@@ -300,9 +307,11 @@ static VkDeviceMemory allocate(VkMemoryRequirements needs, VkMemoryPropertyFlags
 
 // Textures share blocks of memory. A driver can allow as few as 4096 pieces of memory in
 // all, and a long game reads more textures than that. Each block is cut in pieces of one
-// size. What stands for a piece is its place in this list, which only this file looks into.
+// size, and a size's first block is small, as most sizes have few textures: each after it
+// has as many pieces as all before. What stands for a piece is its place in this list,
+// which only this file looks into.
 typedef struct { VkDeviceMemory memory; VkDeviceSize piece; uint32_t types, pieces; uint64_t taken; } Block;
-enum { MOST_BLOCKS = 1024, BLOCK_PIECES = 64, BLOCK_BYTES = 16 << 20, LARGEST_PIECE = 4 << 20, SMALLEST_PIECE = 4096 };
+enum { MOST_BLOCKS = 1024, BLOCK_PIECES = 64, BLOCK_BYTES = 16 << 20, FIRST_BLOCK_BYTES = 1 << 20, FIRST_BLOCK_PIECES = 2, LARGEST_PIECE = 4 << 20, SMALLEST_PIECE = 4096 };
 static Block blocks[MOST_BLOCKS];
 static char piece_names[MOST_BLOCKS * BLOCK_PIECES];
 
@@ -315,14 +324,19 @@ static int take_piece(VkMemoryRequirements needs) {
   const VkDeviceSize piece = (needs.size + step - 1) / step * step;
   if (piece > LARGEST_PIECE) return -1;
   int empty = -1;
+  uint32_t had = 0;
   for (int b = 0; b < MOST_BLOCKS; b++) {
     Block *block = &blocks[b];
     if (!block->memory) { if (empty < 0) empty = b; continue; }
     if (block->piece != piece || block->types != needs.memoryTypeBits) continue;
+    had += block->pieces;
     for (uint32_t i = 0; i < block->pieces; i++) if (!(block->taken >> i & 1)) { block->taken |= 1ull << i; return b * BLOCK_PIECES + (int)i; }
   }
   if (empty < 0) return -1;
-  const uint32_t pieces = BLOCK_BYTES / piece < BLOCK_PIECES ? (uint32_t)(BLOCK_BYTES / piece) : BLOCK_PIECES;
+  const uint32_t most = BLOCK_BYTES / piece < BLOCK_PIECES ? (uint32_t)(BLOCK_BYTES / piece) : BLOCK_PIECES;
+  uint32_t pieces = FIRST_BLOCK_BYTES / piece > FIRST_BLOCK_PIECES ? (uint32_t)(FIRST_BLOCK_BYTES / piece) : FIRST_BLOCK_PIECES;
+  if (pieces < had) pieces = had;
+  if (pieces > most) pieces = most;
   VkMemoryRequirements all = {.size = piece * pieces, .alignment = needs.alignment, .memoryTypeBits = needs.memoryTypeBits};
   blocks[empty] = (Block){allocate(all, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0), piece, needs.memoryTypeBits, pieces, 1};
   return empty * BLOCK_PIECES;
@@ -425,7 +439,71 @@ VkDeviceSize vk_ring_take(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment
   return at;
 }
 
+static Ring frame_ring(int kind) {
+  Ring ring = vk_create_ring(ring_bytes[kind], ring_kinds[kind].usage);
+  ring.kind = kind;
+  return ring;
+}
+
+static void free_ring(Ring *ring) {
+  vkDestroyBuffer(vk.device, ring->buffer, 0);
+  vkFreeMemory(vk.device, ring->memory, 0);
+}
+
+static void point_constants(Frame *frame) {
+  VkDescriptorBufferInfo blocks[GX_CONSTANT_BLOCKS];
+  VkWriteDescriptorSet writes[GX_CONSTANT_BLOCKS];
+  for (uint32_t block = 0; block < GX_CONSTANT_BLOCKS; block++) {
+    blocks[block] = (VkDescriptorBufferInfo){frame->constants.buffer, 0, GX_CONSTANT_BYTES};
+    writes[block] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->constant_set, .dstBinding = block,
+                                           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &blocks[block]};
+  }
+  vkUpdateDescriptorSets(vk.device, GX_CONSTANT_BLOCKS, writes, 0, 0);
+}
+
+static void new_constant_set(Frame *frame) {
+  VkDescriptorSetAllocateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = vk.descriptor_pool,
+                                     .descriptorSetCount = 1, .pSetLayouts = &vk.set_layouts[SET_CONSTANTS]};
+  vk_check(vkAllocateDescriptorSets(vk.device, &set, &frame->constant_set), "allocating a descriptor set");
+  point_constants(frame);
+}
+
+int vk_ring_grow(Ring *ring, VkDeviceSize bytes) {
+  const int kind = ring->kind;
+  Frame *frame = vk.frame;
+  if (ring->size >= ring_kinds[kind].most || bytes > ring_kinds[kind].most || frame->outgrown_count == MOST_OUTGROWN) return 0;
+  VkDeviceSize size = ring->size * 2;
+  while (size < bytes) size *= 2;
+  ring_bytes[kind] = size;
+  frame->outgrown[frame->outgrown_count++] = *ring;
+  *ring = frame_ring(kind);
+  // The card may not have read the set in use, so it's left as it is and another made.
+  if (kind == RING_CONSTANTS) new_constant_set(frame);
+  static VkDeviceSize told[RING_KINDS];
+  if (size > told[kind]) told[kind] = size, fprintf(stderr, "vulkan: a frame's %s now have %u MB\n", ring_kinds[kind].name, (unsigned)(size >> 20));
+  return 1;
+}
+
+// With the card done with this frame: what it outgrew goes, and it gets what others needed.
+static void settle_rings(Frame *frame) {
+  for (int i = 0; i < frame->outgrown_count; i++) free_ring(&frame->outgrown[i]);
+  frame->outgrown_count = 0;
+  Ring *rings[RING_KINDS] = {[RING_VERTICES] = &frame->vertices, [RING_CONSTANTS] = &frame->constants, [RING_INDICES] = &frame->indices, [RING_STAGING] = &frame->staging};
+  // Only uploads are given back: a draw's vertices can wait in theirs over a frame's start.
+  static int quiet;
+  const VkDeviceSize few = ring_kinds[RING_STAGING].first;
+  quiet = frame->staging.used > few || ring_bytes[RING_STAGING] == few ? 0 : quiet + 1;
+  if (quiet == QUIET_TURNS) ring_bytes[RING_STAGING] = few, quiet = 0;
+  for (int kind = 0; kind < RING_KINDS; kind++) {
+    if (rings[kind]->size == ring_bytes[kind]) continue;
+    free_ring(rings[kind]);
+    *rings[kind] = frame_ring(kind);
+    if (kind == RING_CONSTANTS) point_constants(frame);
+  }
+}
+
 void vk_create_frames(void) {
+  for (int kind = 0; kind < RING_KINDS; kind++) ring_bytes[kind] = ring_kinds[kind].first;
   for (int i = 0; i < FRAMES_IN_FLIGHT; i++) {
     Frame *frame = &vk.frames[i];
     VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = vk.queue_family};
@@ -440,21 +518,11 @@ void vk_create_frames(void) {
     vk_check(vkCreateFence(vk.device, &fence, 0, &frame->fence), "creating a fence");
     VkSemaphoreCreateInfo semaphore = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     vk_check(vkCreateSemaphore(vk.device, &semaphore, 0, &frame->image_ready), "creating a semaphore");
-    frame->vertices = vk_create_ring(VERTEX_RING_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-    frame->constants = vk_create_ring(CONSTANT_RING_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    frame->staging = vk_create_ring(STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    frame->indices = vk_create_ring(INDEX_RING_BYTES, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-    VkDescriptorSetAllocateInfo set = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = vk.descriptor_pool,
-                                       .descriptorSetCount = 1, .pSetLayouts = &vk.set_layouts[SET_CONSTANTS]};
-    vk_check(vkAllocateDescriptorSets(vk.device, &set, &frame->constant_set), "allocating a descriptor set");
-    VkDescriptorBufferInfo blocks[GX_CONSTANT_BLOCKS];
-    VkWriteDescriptorSet writes[GX_CONSTANT_BLOCKS];
-    for (uint32_t block = 0; block < GX_CONSTANT_BLOCKS; block++) {
-      blocks[block] = (VkDescriptorBufferInfo){frame->constants.buffer, 0, GX_CONSTANT_BYTES};
-      writes[block] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = frame->constant_set, .dstBinding = block,
-                                             .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &blocks[block]};
-    }
-    vkUpdateDescriptorSets(vk.device, GX_CONSTANT_BLOCKS, writes, 0, 0);
+    frame->vertices = frame_ring(RING_VERTICES);
+    frame->constants = frame_ring(RING_CONSTANTS);
+    frame->staging = frame_ring(RING_STAGING);
+    frame->indices = frame_ring(RING_INDICES);
+    new_constant_set(frame);
   }
 }
 
@@ -609,6 +677,7 @@ void vk_frame_begin(Frame *frame) {
     vk_check(vkResetFences(vk.device, 1, &frame->fence), "resetting a fence");
     frame->submitted = 0;
   }
+  frame->turns++;
   for (int i = 0; i < frame->retired_count; i++) {
     Retired *old = &frame->retired[i];
     vkDestroyImageView(vk.device, old->view, 0);
@@ -616,6 +685,7 @@ void vk_frame_begin(Frame *frame) {
     free_memory(old->memory);
   }
   frame->retired_count = 0;
+  settle_rings(frame);
   for (int i = 0; i < frame->texture_pool_count; i++) vk_check(vkResetDescriptorPool(vk.device, frame->texture_pools[i], 0), "resetting a descriptor pool");
   frame->texture_sets_used = 0;
   frame->vertices.used = frame->constants.used = frame->staging.used = frame->indices.used = 0;

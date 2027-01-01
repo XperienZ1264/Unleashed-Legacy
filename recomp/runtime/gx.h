@@ -236,6 +236,8 @@ void gx_transform_read(TevKey *tev, VertexKey *key);
 unsigned gx_channels_counted(void);
 void gx_transform_write_shader(const VertexKey *key, ShaderText *text);
 void gx_transform_apply(const VertexKey *key);
+// The next draw's vertices, before its values are applied: whether its shadow is to fall where the ground under it has it.
+int gx_shadow_layer(const TevKey *tev, int primitive, int count, const Vertex *vertices, unsigned frame);
 extern float gx_blur_step;  // What the texture matrices' offsets are multiplied by for this draw: 1, but for a finer blur.
 void gx_light_read(VertexKey *key, int channel);
 int gx_light_plain(int channel);

@@ -11,8 +11,11 @@ int werehog_target(void);              // Whether there is something of the sort
 
 int werehog_throws(void);              // Asked by the game while he holds something: whether to throw it.
 // Told by the game once it has read the Werehog's stick. `movement` is the part of him that keeps
-// it. Starts the dash.
+// it. Starts the dash, and ends it.
 void werehog_dash(uint32_t movement);
+// The most speed he may have while he runs without the dash, of which the game says `most`. `step` is
+// the time since the last, in thirtieths of a second.
+double werehog_slows(double most, double step);
 
 void werehog_advice(uint32_t file);     // A file of Chip's lines is about to be read.
 void werehog_advice_again(void);        // A saved state was loaded, with lines already read.

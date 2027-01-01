@@ -41,7 +41,7 @@ static struct {
   VkDeviceMemory memory;
   VkImageView view;
   int width, height, image_written;
-  Ring staging;
+  struct { Ring ring; Frame *frame; unsigned turn; } staging[FRAMES_IN_FLIGHT + 1];
   VkImageView *views;
   VkFramebuffer *framebuffers;
   uint32_t count;
@@ -163,20 +163,22 @@ static void create_framebuffers(void) {
   }
 }
 
-// The image the menu's picture is copied to, at its size, and the buffer it goes through.
+// The image the menu's picture is copied to, at its size.
 static void create_image(int width, int height) {
   vkDeviceWaitIdle(vk.device);
   if (ov.image) {
     vkDestroyImageView(vk.device, ov.view, 0);
     vkDestroyImage(vk.device, ov.image, 0);
     vkFreeMemory(vk.device, ov.memory, 0);
-    vkDestroyBuffer(vk.device, ov.staging.buffer, 0);
-    vkFreeMemory(vk.device, ov.staging.memory, 0);
+    for (int i = 0; i < FRAMES_IN_FLIGHT + 1 && ov.staging[i].ring.buffer; i++) {
+      vkDestroyBuffer(vk.device, ov.staging[i].ring.buffer, 0);
+      vkFreeMemory(vk.device, ov.staging[i].ring.memory, 0);
+    }
+    memset(ov.staging, 0, sizeof ov.staging);
   }
   vk_create_image(COLOR_FORMAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, (uint32_t)width, (uint32_t)height, 1, &ov.image, &ov.memory);
   VkComponentMapping same = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
   ov.view = vk_create_view(ov.image, COLOR_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, 1, same);
-  ov.staging = vk_create_ring((VkDeviceSize)width * height * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
   ov.width = width;
   ov.height = height;
   ov.image_written = 0;
@@ -184,6 +186,22 @@ static void create_image(int width, int height) {
   VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ov.set, .dstBinding = 0, .descriptorCount = 1,
                                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &image};
   vkUpdateDescriptorSets(vk.device, 1, &write, 0, 0);
+}
+
+// A buffer for the menu's picture to go through that no picture still on its way reads. What
+// changes now and then always finds the first one free; what changes every frame, as the
+// loading screen, takes turns among a few, so nothing waits for the card.
+static uint8_t *take_staging(VkBuffer *buffer) {
+  int i = 0;
+  for (; i < FRAMES_IN_FLIGHT + 1 && ov.staging[i].ring.buffer; i++) {
+    if (ov.staging[i].frame->turns != ov.staging[i].turn) break;
+  }
+  if (i == FRAMES_IN_FLIGHT + 1) vkDeviceWaitIdle(vk.device), i = 0;
+  if (!ov.staging[i].ring.buffer) ov.staging[i].ring = vk_create_ring((VkDeviceSize)ov.width * ov.height * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  ov.staging[i].frame = vk.frame;
+  ov.staging[i].turn = vk.frame->turns;
+  *buffer = ov.staging[i].ring.buffer;
+  return ov.staging[i].ring.mapped;
 }
 
 static void image_barrier(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags before, VkAccessFlags after,
@@ -210,16 +228,16 @@ int vk_overlay_draw(VkCommandBuffer commands, uint32_t image_index) {
   if (!ov.count) create_framebuffers();
   if (ov.width != canvas->width || ov.height != canvas->height) { create_image(canvas->width, canvas->height); changed = 1; }
   if (changed || !ov.image_written) {
-    // Pictures earlier in flight may still read the image and this buffer. The picture
-    // only changes as the menu is used, so waiting for them then costs nothing noticeable.
-    vkDeviceWaitIdle(vk.device);
-    memcpy(ov.staging.mapped, canvas->pixels, (size_t)canvas->width * canvas->height * 4);
+    // Pictures earlier in flight may still read the image: the card itself finishes with them
+    // before it writes the new one.
+    VkBuffer staging;
+    memcpy(take_staging(&staging), canvas->pixels, (size_t)canvas->width * canvas->height * 4);
     image_barrier(commands, ov.image, ov.image_written ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                   VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                 .imageExtent = {(uint32_t)canvas->width, (uint32_t)canvas->height, 1}};
-    vkCmdCopyBufferToImage(commands, ov.staging.buffer, ov.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vkCmdCopyBufferToImage(commands, staging, ov.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     image_barrier(commands, ov.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
                   VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     ov.image_written = 1;

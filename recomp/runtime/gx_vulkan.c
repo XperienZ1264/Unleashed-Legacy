@@ -61,6 +61,11 @@ struct GxTexture {
   // (flat_view). The rest says how to make the whole image, should it be needed after all.
   VkImageView flat_view;
   struct { int depth, width, height; GxChannels channels; float value[4]; } flat;
+  // A shadow's: its image was drawn into and is again once it's replaced (closeup_copy).
+  VkImageView shadow_view;
+  VkFramebuffer shadow_framebuffer;
+  unsigned shadow_generation;
+  int levels_owed;  // Its smaller versions aren't made yet.
 };
 static uint32_t frame_serial;
 // Whether the picture's depth is one value everywhere, as after a whole clear with
@@ -134,6 +139,13 @@ static void flush_run(void) {
     index_buffer_bound = vk.frame->indices.buffer;
   }
   vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
+}
+// Space in one of this frame's rings, which grows when it's full. -1 once it can't.
+static VkDeviceSize take_room(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment) {
+  VkDeviceSize at = vk_ring_take(ring, bytes, alignment);
+  if (at != (VkDeviceSize)-1) return at;
+  flush_run();  // Strips gathered so far are in the one it has.
+  return vk_ring_grow(ring, bytes) ? vk_ring_take(ring, bytes, alignment) : at;
 }
 static VkRect2D pass_area;
 static unsigned restarts, reserved_restarts;  // How often the frame's memory has started over.
@@ -234,7 +246,7 @@ static void efb_depth_to_target(VkCommandBuffer commands) {
 }
 
 enum { CLEARS_COLOR = 1, CLEARS_DEPTH = 2, DROPS_DEPTH = 4, VISIBLE_HEIGHT = 456, MAX_PASSES = 32 };
-static VkRenderPass render_passes[8], plain_passes[8];  // The picture's, and with one sample a pixel.
+static VkRenderPass render_passes[8], plain_passes[8], shadow_passes[8];  // The picture's, with one sample a pixel, and a shadow's.
 static VkFramebuffer visible_framebuffer;  // Same memory, ending where the visible picture does.
 // The same two with a scratch depth picture in place of the real one, for passes that
 // never touch depth. Render passes only care about formats, so every pipeline works with
@@ -250,9 +262,9 @@ static int pass_depthless;  // The open pass uses the scratch depth.
 // the chip loading and storing a picture only to overwrite it.
 static struct { int kind; VkRect2D area; VkClearValue values[2]; } waiting_clear;
 
-static void create_render_passes(VkRenderPass *passes, int count) {
+static void create_render_passes(VkRenderPass *passes, VkFormat format, int count) {
   VkAttachmentDescription attachments[2] = {
-    {.format = COLOR_FORMAT, .samples = (VkSampleCountFlagBits)count, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    {.format = format, .samples = (VkSampleCountFlagBits)count, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
      .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
     {.format = DEPTH_FORMAT, .samples = (VkSampleCountFlagBits)count, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -294,9 +306,10 @@ static void create_depth_pass(void) {
 
 // The passes for vk.samples, and first the ones with a single sample, which stay.
 static void create_render_pass(void) {
-  if (!plain_passes[0]) create_render_passes(plain_passes, 1);
+  if (!plain_passes[0]) create_render_passes(plain_passes, COLOR_FORMAT, 1), create_render_passes(shadow_passes, SHADOW_FORMAT, 1);
   vk.plain_pass = plain_passes[0];
-  if (vk.samples > 1) create_render_passes(render_passes, vk.samples), create_depth_pass();
+  vk.shadow_pass = shadow_passes[0];
+  if (vk.samples > 1) create_render_passes(render_passes, COLOR_FORMAT, vk.samples), create_depth_pass();
   else memcpy(render_passes, plain_passes, sizeof render_passes);
   vk.render_pass = render_passes[0];
 }
@@ -842,7 +855,7 @@ static void send_during_draw(int count) {
   vk_frame_submit(frame, VK_NULL_HANDLE, VK_NULL_HANDLE);
   begin_batch(&vk.frames[(frame - vk.frames + 1) % FRAMES_IN_FLIGHT]);
   // The draw's vertices went to the last set's memory, which it doesn't share.
-  VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = vk_ring_take(&vk.frame->vertices, bytes, reserved_stride);
+  VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = take_room(&vk.frame->vertices, bytes, reserved_stride);
   memcpy(vk.frame->vertices.mapped + at, frame->vertices.mapped + reserved_at, bytes);
   reserved_at = at;
   reserved_restarts = restarts;
@@ -996,10 +1009,10 @@ static void upload_pixels(GxTexture *texture, uint32_t width, uint32_t height, u
   flush_run();  // Strips gathered so far go first.
   VkDeviceSize bytes = 0;
   for (uint32_t level = 0; level < levels; level++) bytes += (VkDeviceSize)level_side(width, level) * level_side(height, level) * BYTES_PER_PIXEL;
-  VkDeviceSize at = vk_ring_take(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
+  VkDeviceSize at = take_room(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
   if (at == (VkDeviceSize)-1) {
     finish_commands();
-    at = vk_ring_take(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
+    at = take_room(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
     if (at == (VkDeviceSize)-1) { fprintf(stderr, "stop: vulkan: texture larger than the staging memory\n"); exit(10); }
   }
   memcpy(vk.frame->staging.mapped + at, rgba, bytes);
@@ -1049,6 +1062,7 @@ static void bind_maps(VkCommandBuffer commands) {
     if (texture->levels > 1 && !texture->flat_view) {  // Drawn small, a fine picture is read from a smaller version, or it would shimmer.
       sampling.mip_mode = GX_MIP_LINEAR, sampling.min_level = 0, sampling.max_level = 255;
       sampling.magnify_linear = sampling.minify_linear = 1;
+      if (texture->levels_owed) sampling.mip_mode = GX_MIP_NONE;  // Read at its own size, which needs no other.
     }
     if (!found[map].sampler || found[map].depth != depth || memcmp(&found[map].sampling, &sampling, sizeof found[map].sampling)) {
       found[map].sampler = vk_sampler_find(&sampling, depth);
@@ -1085,7 +1099,12 @@ static int place_constants(VkCommandBuffer commands) {
   for (int i = 0; i < GX_CONSTANT_BLOCKS; i++) {
     if (!(blocks_waiting & (1u << i))) continue;
     VkDeviceSize at = vk_ring_take(ring, GX_CONSTANT_BYTES, alignment);
-    if (at == (VkDeviceSize)-1) return 0;
+    if (at == (VkDeviceSize)-1) {
+      if (!vk_ring_grow(ring, GX_CONSTANT_BYTES)) return 0;
+      for (int b = 0; b < GX_CONSTANT_BLOCKS; b++) if (block_bytes[b]) blocks_waiting |= 1u << b;
+      i = -1;  // All of them again, as the blocks are read from one buffer.
+      continue;
+    }
     // Only what was sent is copied, and later blocks may overlap the rest of this range.
     ring->used = at + block_bytes[i];
     memcpy(ring->mapped + at, blocks[i], block_bytes[i]);
@@ -1136,10 +1155,10 @@ static void vertices_send(const void *vertices, int count) {
   if (packed_for != shader_in_use || !packing) packing = vk_shader_packing(shader_in_use), packed_for = shader_in_use;
   uint32_t stride = packing->stride ? packing->stride : 4;
   VkDeviceSize bytes = (VkDeviceSize)count * stride;
-  reserved_at = vk_ring_take(&vk.frame->vertices, bytes, stride);
+  reserved_at = take_room(&vk.frame->vertices, bytes, stride);
   if (reserved_at == (VkDeviceSize)-1) {
     finish_commands();
-    reserved_at = vk_ring_take(&vk.frame->vertices, bytes, stride);
+    reserved_at = take_room(&vk.frame->vertices, bytes, stride);
   }
   reserved_restarts = restarts;
   reserved_stride = stride;
@@ -1331,7 +1350,7 @@ static int join_strip(int32_t first, int count) {
   if (!joins) flush_run();
   uint32_t indices = (uint32_t)(count - 2) * INDICES_PER_TRIANGLE;
   Ring *ring = &vk.frame->indices;
-  VkDeviceSize at = vk_ring_take(ring, indices * sizeof(uint16_t), sizeof(uint16_t));
+  VkDeviceSize at = take_room(ring, indices * sizeof(uint16_t), sizeof(uint16_t));
   if (at == (VkDeviceSize)-1) {
     flush_run();
     return 0;
@@ -1366,6 +1385,8 @@ static int strip_repeats;  // The last draw joined the run, in the picture, with
 
 static void record_shape(VkCommandBuffer commands, int primitive, int32_t first, int count);
 static int closeup_draw(int primitive, int count);
+static int shadow_levels_owed;  // Some shadow's smaller versions aren't made.
+static void closeup_settle_levels(int count);
 
 static void draw(int primitive, int count) {
   if (!count) return;
@@ -1379,6 +1400,7 @@ static void draw(int primitive, int count) {
     }
   }
   strip_repeats = 0;
+  if (shadow_levels_owed) closeup_settle_levels(count);
   if (closeup_draw(primitive, count)) return;
   if (state_in_use.depth_write) depth_changed();
   {
@@ -1430,7 +1452,7 @@ static void draw(int primitive, int count) {
   // The vertices are still there, but must be claimed again before anything lands on them.
   Frame *frame = vk.frame;
   if (restarts != reserved_restarts) {
-    VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = vk_ring_take(&frame->vertices, bytes, reserved_stride);
+    VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = take_room(&frame->vertices, bytes, reserved_stride);
     memmove(frame->vertices.mapped + at, frame->vertices.mapped + reserved_at, bytes);
     reserved_at = at;
   }
@@ -2251,6 +2273,11 @@ static void retire_attachment(GxTexture *t) {
   retire_framebuffer(t->framebuffer);
   t->attach_view = VK_NULL_HANDLE;
   t->framebuffer = VK_NULL_HANDLE;
+  if (t->shadow_view) vk_retire(VK_NULL_HANDLE, t->shadow_view, VK_NULL_HANDLE);
+  retire_framebuffer(t->shadow_framebuffer);
+  t->shadow_view = VK_NULL_HANDLE;
+  t->shadow_framebuffer = VK_NULL_HANDLE;
+  t->levels_owed = 0;
 }
 
 static VkFramebuffer side_framebuffer_for(VkImageView view) {
@@ -2309,7 +2336,7 @@ static void copy_from_side(GxTexture *to, const GxRectangle *from, int width, in
     VkImage image = to->image;
     VkDeviceMemory memory = to->memory;
     // One made for the picture at another size can't be drawn into now: its image just goes.
-    if (to->attach_view && to->attach_generation != efb_generation) retire_attachment(to);
+    if (to->shadow_view || (to->attach_view && to->attach_generation != efb_generation)) retire_attachment(to);
     VkImageView attach_view = to->attach_view;
     VkFramebuffer framebuffer = to->framebuffer;
     int was_written = to->written;
@@ -2538,14 +2565,24 @@ static int layer_draw(int count) {
 // corner has only as many pixels as the picture's size gives it. When a size is asked for
 // (gx_shadow_size), the square's drawing goes to a picture of that size instead, and the
 // copies are taken from there, with smaller versions so it's smooth from afar too.
+// Only one value a pixel is ever read, so that's all it holds, and a copy of it is the
+// picture itself: it changes places with the one the copy held before.
 // The square is known by what the last frames did: a viewport and scissor of exactly it, on
 // freshly cleared pixels, then a copy of exactly it with one value a pixel.
+typedef struct {
+  VkImage image;
+  VkDeviceMemory memory;
+  VkImageView view, whole;  // Its own size to draw into, and with its smaller versions to read.
+  VkFramebuffer framebuffer;
+} ShadowPicture;
 static struct {
   int size, open, waiting, fresh;
-  VkImage color, depth;
-  VkImageView color_view, depth_view;
-  VkDeviceMemory color_memory, depth_memory;
-  VkFramebuffer framebuffer;
+  ShadowPicture color;
+  VkImage depth;
+  VkImageView depth_view;
+  VkDeviceMemory depth_memory;
+  unsigned generation;      // Counts the sizes it has had.
+  int softening, softened;  // What's being drawn softens the last copy, and the last frames' did.
   GxClear clear;            // What the corner was last cleared to.
   GxTexture *copied;        // The square's newest copy, and the frame it was made in.
   uint32_t copied_frame, plain_frame, learned_frame;
@@ -2563,16 +2600,19 @@ static void closeup_pause(void) {
 }
 
 static void closeup_free(void) {
-  if (!closeup.color) return;
+  if (!closeup.color.image) return;
   vk_check(vkDeviceWaitIdle(vk.device), "waiting to change the shadows' size");
-  vkDestroyFramebuffer(vk.device, closeup.framebuffer, 0);
-  vkDestroyImageView(vk.device, closeup.color_view, 0);
+  vkDestroyFramebuffer(vk.device, closeup.color.framebuffer, 0);
+  vkDestroyImageView(vk.device, closeup.color.view, 0);
+  vkDestroyImageView(vk.device, closeup.color.whole, 0);
   vkDestroyImageView(vk.device, closeup.depth_view, 0);
-  vkDestroyImage(vk.device, closeup.color, 0);
+  vkDestroyImage(vk.device, closeup.color.image, 0);
   vkDestroyImage(vk.device, closeup.depth, 0);
-  vkFreeMemory(vk.device, closeup.color_memory, 0);
+  vkFreeMemory(vk.device, closeup.color.memory, 0);
   vkFreeMemory(vk.device, closeup.depth_memory, 0);
-  closeup.color = closeup.depth = VK_NULL_HANDLE;
+  closeup.color = (ShadowPicture){0};
+  closeup.depth = VK_NULL_HANDLE;
+  closeup.generation++;
   closeup.size = 0;
 }
 
@@ -2593,11 +2633,33 @@ static int closeup_size_allowed(int wanted) {
   return size;
 }
 
+static int closeup_levels(int size) {
+  int levels = 1;
+  while (size > 1) size /= 2, levels++;
+  return levels;
+}
+
+static ShadowPicture closeup_picture(void) {
+  static const VkComponentMapping plain = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+  static const VkComponentMapping one_value = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R};
+  uint32_t side_pixels = (uint32_t)closeup.size, levels = (uint32_t)closeup_levels(closeup.size);
+  ShadowPicture made;
+  vk_create_image(SHADOW_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  side_pixels, side_pixels, levels, &made.image, &made.memory);
+  made.view = vk_create_view(made.image, SHADOW_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, 1, plain);
+  made.whole = vk_create_view(made.image, SHADOW_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, levels, one_value);
+  VkImageView views[2] = {made.view, closeup.depth_view};
+  VkFramebufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = vk.shadow_pass, .attachmentCount = 2, .pAttachments = views,
+                                  .width = side_pixels, .height = side_pixels, .layers = 1};
+  vk_check(vkCreateFramebuffer(vk.device, &info, 0, &made.framebuffer), "creating the framebuffer");
+  return made;
+}
+
 // Between frames, so nothing recorded still draws into the old picture.
 static void closeup_follow_setting(void) {
   static int followed;
   if (followed == gx_shadow_size) return;
-  if (gx_shadow_size && vk.show_queue && closeup.color) {
+  if (gx_shadow_size && vk.show_queue && closeup.color.image) {
     static int told;
     if (!told++) fprintf(stderr, "shadows: the size can't change while the window has its own queue; it applies on the next start\n");
     return;
@@ -2611,14 +2673,9 @@ static void closeup_follow_setting(void) {
   static const VkComponentMapping plain = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
   closeup.size = closeup_size_allowed(gx_shadow_size);
   uint32_t side_pixels = (uint32_t)closeup.size;
-  vk_create_image(COLOR_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, side_pixels, side_pixels, 1, &closeup.color, &closeup.color_memory);
   vk_create_image(DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, side_pixels, side_pixels, 1, &closeup.depth, &closeup.depth_memory);
-  closeup.color_view = vk_create_view(closeup.color, COLOR_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, 1, plain);
   closeup.depth_view = vk_create_view(closeup.depth, DEPTH_FORMAT, VK_IMAGE_ASPECT_DEPTH_BIT, 1, plain);
-  VkImageView views[2] = {closeup.color_view, closeup.depth_view};
-  VkFramebufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = vk.plain_pass, .attachmentCount = 2, .pAttachments = views,
-                                  .width = side_pixels, .height = side_pixels, .layers = 1};
-  vk_check(vkCreateFramebuffer(vk.device, &info, 0, &closeup.framebuffer), "creating the framebuffer");
+  closeup.color = closeup_picture();
   fprintf(stderr, "shadows: drawn at %d by %d\n", closeup.size, closeup.size);
 }
 
@@ -2630,16 +2687,16 @@ static void closeup_open(void) {
   int fresh = !closeup.waiting;
   VkImageLayout color_from = fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   VkImageLayout depth_from = fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-  barrier(commands, closeup.color, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, color_from, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-          COLOR_ATTACHMENT_STAGE | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, COLOR_ATTACHMENT_STAGE, COLOR_ATTACHMENT_ACCESS);
+  barrier(commands, closeup.color.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, color_from, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+          COLOR_ATTACHMENT_STAGE | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, COLOR_ATTACHMENT_STAGE, COLOR_ATTACHMENT_ACCESS);
   barrier(commands, closeup.depth, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, depth_from, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
           DEPTH_ATTACHMENT_STAGE, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, DEPTH_ATTACHMENT_STAGE, DEPTH_ATTACHMENT_ACCESS);
   VkClearValue values[2];
   memset(values, 0, sizeof values);
   memcpy(values[0].color.float32, closeup.clear.color, sizeof closeup.clear.color);
   values[1].depthStencil.depth = (float)closeup.clear.depth;
-  VkRenderPassBeginInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = plain_passes[fresh ? CLEARS_COLOR | CLEARS_DEPTH : 0],
-                                .framebuffer = closeup.framebuffer, .renderArea = {{0, 0}, {(uint32_t)closeup.size, (uint32_t)closeup.size}},
+  VkRenderPassBeginInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = shadow_passes[fresh ? CLEARS_COLOR | CLEARS_DEPTH : 0],
+                                .framebuffer = closeup.color.framebuffer, .renderArea = {{0, 0}, {(uint32_t)closeup.size, (uint32_t)closeup.size}},
                                 .clearValueCount = 2, .pClearValues = values};
   count_begin();
   vkCmdBeginRenderPass(commands, &info, VK_SUBPASS_CONTENTS_INLINE);
@@ -2648,7 +2705,7 @@ static void closeup_open(void) {
 }
 
 // Puts what was drawn apart into the corner after all, when what follows isn't what was
-// learned. Its depth isn't put back; the next frames draw the square in the corner until
+// learned, as red alone. Its depth isn't put back; the next frames draw the square in the corner until
 // they're seen to copy it again.
 static void closeup_give_up(const char *why) {
   if (!closeup.waiting) return;
@@ -2661,13 +2718,13 @@ static void closeup_give_up(const char *why) {
   closeup.learned_frame = 0;
   if (vk.samples > 1) return;  // It can't be copied into several samples, so this frame goes without.
   VkCommandBuffer commands = vk.frame->draw;
-  barrier(commands, closeup.color, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+  barrier(commands, closeup.color.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
           COLOR_ATTACHMENT_STAGE, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
   barrier(commands, vk.efb_color, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
           COLOR_ATTACHMENT_STAGE, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
   VkImageBlit blit = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {closeup.size, closeup.size, 1}},
                       .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {GX_SHADOW_SQUARE * EFB_SCALE, GX_SHADOW_SQUARE * EFB_SCALE, 1}}};
-  vkCmdBlitImage(commands, closeup.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk.efb_color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+  vkCmdBlitImage(commands, closeup.color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk.efb_color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
   barrier(commands, vk.efb_color, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, COLOR_ATTACHMENT_STAGE, COLOR_ATTACHMENT_ACCESS);
 }
@@ -2690,14 +2747,16 @@ static int softens_square(int count) {
   return fabsf(right - GX_SHADOW_SQUARE) < near_enough && fabsf(bottom - GX_SHADOW_SQUARE) < near_enough;
 }
 
+static int reads_old_alpha(int factor) { return factor == GX_FACTOR_TARGET_ALPHA || factor == GX_FACTOR_INVERSE_TARGET_ALPHA; }
+
 // Takes a draw that belongs to the square. 0 for any other, which goes on as always.
 static int closeup_draw(int primitive, int count) {
-  if (!gx_shadow_size || !closeup.color || gx_between_replaying) return 0;
+  if (!gx_shadow_size || !closeup.color.image || gx_between_replaying) return 0;
   int square = viewport_known && scissor_known && is_shadow_square(&scissor_given) && viewport_given.x == 0 && viewport_given.y == 0
                && viewport_given.width == GX_SHADOW_SQUARE && viewport_given.height == GX_SHADOW_SQUARE;
   int learned = closeup.learned_frame && frame_serial - closeup.learned_frame <= 2;
   int belongs = square && (closeup.waiting || (closeup.fresh && learned));
-  if (!belongs && learned && closeup.fresh && !closeup.waiting) belongs = softens_square(count);
+  if (!closeup.waiting) belongs |= closeup.softening = learned && closeup.fresh && softens_square(count);
   if (!belongs) {
     closeup_give_up("something else was drawn before its copy");
     if (square && closeup.fresh) closeup.plain_frame = frame_serial;
@@ -2713,9 +2772,14 @@ static int closeup_draw(int primitive, int count) {
   }
   Frame *frame = vk.frame;
   if (restarts != reserved_restarts) {
-    VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = vk_ring_take(&frame->vertices, bytes, reserved_stride);
+    VkDeviceSize bytes = (VkDeviceSize)count * reserved_stride, at = take_room(&frame->vertices, bytes, reserved_stride);
     memmove(frame->vertices.mapped + at, frame->vertices.mapped + reserved_at, bytes);
     reserved_at = at;
+  }
+  static int told;
+  if (!told && state_in_use.blend_on && (reads_old_alpha(state_in_use.blend_source) || reads_old_alpha(state_in_use.blend_target))) {
+    told = 1;
+    fprintf(stderr, "shadows: a draw in the square blends by the alpha under it, which a shadow drawn apart doesn't keep\n");
   }
   closeup_open();
   VkCommandBuffer commands = frame->draw;
@@ -2750,10 +2814,46 @@ static void closeup_note_clear(const GxClear *c) {
   closeup.clear = *c;
 }
 
-static int closeup_levels(int size) {
-  int levels = 1;
-  while (size > 1) size /= 2, levels++;
-  return levels;
+// Makes a shadow's smaller versions, from one at its own size that the card is done with
+// (`from`, its layout) to all of them ready to be read.
+static void closeup_make_levels(VkImage image, int size, VkImageLayout from, VkPipelineStageFlags stage, VkAccessFlags access) {
+  VkCommandBuffer commands = vk.frame->draw;
+  int levels = closeup_levels(size);
+  barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage, access, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  if (levels > 1) {  // Everything they held is replaced, so their old layout doesn't matter.
+    barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)levels - 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+  }
+  for (int level = 1; level < levels; level++) {
+    int larger = size >> (level - 1), smaller = size >> level;
+    VkImageBlit blit = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level - 1, 0, 1}, .srcOffsets = {{0, 0, 0}, {larger, larger, 1}},
+                        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 0, 1}, .dstOffsets = {{0, 0, 0}, {smaller, smaller, 1}}};
+    vkCmdBlitImage(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  }
+  barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)levels, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  mark("shadow's smaller versions", size, size);
+}
+
+// Before a draw: a shadow it reads gets the smaller versions it was left without, unless
+// the draw is the one that softens it, which reads it at its own size.
+static void closeup_settle_levels(int count) {
+  extern unsigned gx_used_maps;
+  for (int map = 0; map < MAX_TEXTURE_MAPS; map++) {
+    GxTexture *t = gx_used_maps & (1u << map) ? bindings[map].texture : 0;
+    if (!t || !t->levels_owed) continue;
+    if (t == closeup.copied && closeup.fresh && !closeup.waiting && !gx_between_replaying && softens_square(count)) return;
+    t->levels_owed = 0;
+    if (t->flat_view) continue;
+    flush_run();
+    closeup_pause();
+    give_up_layer();
+    leave_strip();
+    end_pass();
+    closeup_make_levels(t->image, t->width, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  }
 }
 
 // Takes a copy that belongs to the square, and learns which frames make one. 0 for any other.
@@ -2762,7 +2862,7 @@ static int closeup_copy(GxTexture *to, const GxRectangle *from, GxChannels chann
   int one_value = channels.red == GX_CHANNEL_RED && channels.green == GX_CHANNEL_RED && channels.blue == GX_CHANNEL_RED && channels.alpha == GX_CHANNEL_RED;
   if (!closeup.waiting || !is_shadow_square(from) || !one_value) {
     closeup_give_up("another part of the picture was copied");
-    if (is_shadow_square(from) && one_value && closeup.plain_frame == frame_serial && closeup.color) closeup.learned_frame = frame_serial;
+    if (is_shadow_square(from) && one_value && closeup.plain_frame == frame_serial && closeup.color.image) closeup.learned_frame = frame_serial;
     return 0;
   }
   give_up_layer();
@@ -2770,42 +2870,40 @@ static int closeup_copy(GxTexture *to, const GxRectangle *from, GxChannels chann
   end_pass();
   VkCommandBuffer commands = vk.frame->draw;
   int size = closeup.size, levels = closeup_levels(size);
-  to->flat_view = VK_NULL_HANDLE;
-  if (!to->image || to->width != size || to->height != size || to->levels != levels || memcmp(&to->channels, &channels, sizeof channels)) {
+  ShadowPicture next;
+  if (to->image && to->shadow_view && to->shadow_generation == closeup.generation) {
+    next = (ShadowPicture){to->image, to->memory, to->shadow_view, to->view, to->shadow_framebuffer};
+  } else {
     if (to->image) vk_retire(to->image, to->view, to->memory);
     retire_attachment(to);
-    vk_create_image(COLOR_FORMAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, (uint32_t)size, (uint32_t)size, (uint32_t)levels,
-                    &to->image, &to->memory);
-    to->view = vk_create_view(to->image, COLOR_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)levels,
-                              (VkComponentMapping){swizzle(channels.red), swizzle(channels.green), swizzle(channels.blue), swizzle(channels.alpha)});
-    to->width = to->height = size;
-    to->levels = levels;
-    to->channels = channels;
-    to->written = 0;
+    next = closeup_picture();
   }
+  to->image = closeup.color.image;
+  to->memory = closeup.color.memory;
+  to->view = closeup.color.whole;
+  to->shadow_view = closeup.color.view;
+  to->shadow_framebuffer = closeup.color.framebuffer;
+  to->shadow_generation = closeup.generation;
+  closeup.color = next;
+  to->width = to->height = size;
+  to->levels = levels;
+  to->channels = channels;
+  to->flat_view = VK_NULL_HANDLE;
   to->owed = 0;
   to->depth = 0;
-  barrier(commands, closeup.color, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-          COLOR_ATTACHMENT_STAGE, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-  // Everything it held is replaced, so its old layout doesn't matter.
-  barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)levels, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-  VkImageCopy all = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {(uint32_t)size, (uint32_t)size, 1}};
-  vkCmdCopyImage(commands, closeup.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &all);
-  for (int level = 1; level < levels; level++) {
-    barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    int larger = size >> (level - 1), smaller = size >> level;
-    VkImageBlit blit = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level - 1, 0, 1}, .srcOffsets = {{0, 0, 0}, {larger, larger, 1}},
-                        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)level, 0, 1}, .dstOffsets = {{0, 0, 0}, {smaller, smaller, 1}}};
-    vkCmdBlitImage(commands, to->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+  // One that's only going to be softened isn't read any smaller.
+  to->levels_owed = !closeup.softening && closeup.softened && levels > 1;
+  if (to->levels_owed) {
+    shadow_levels_owed = 1;
+    barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            COLOR_ATTACHMENT_STAGE, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, 1, (uint32_t)levels - 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  } else {
+    closeup_make_levels(to->image, size, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, COLOR_ATTACHMENT_STAGE, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
   }
-  if (levels > 1) {
-    barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)levels - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-  }
-  barrier(commands, to->image, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)levels - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  closeup.softened = closeup.softening;
+  closeup.softening = 0;
   to->written = 1;
   to->copied_frame = to->strip_frame = frame_serial;
   cover.recorded_anything_lasting = 1;
@@ -2813,7 +2911,6 @@ static int closeup_copy(GxTexture *to, const GxRectangle *from, GxChannels chann
   closeup.copied = to;
   closeup.copied_frame = closeup.learned_frame = frame_serial;
   gx_shadow_drawn = size;
-  mark("copy shadow", size, size);
   gx_between_aside = 1;
   return 1;
 }
@@ -2971,6 +3068,7 @@ static VkImage small_image(int depth) {
 
 // Shrinks the source's area into the small image, from a source ready to be read, and
 // leaves the small image ready to be read.
+enum { SMOOTH_CONVERTS = 2 };  // For smooth, when the source is in another format, which only a blit can change.
 static void shrink(VkCommandBuffer commands, VkImage source, int depth, const VkOffset3D from[2], int width, int height, int smooth) {
   VkImageAspectFlags aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
   VkImage to = small_image(depth);
@@ -2978,7 +3076,7 @@ static void shrink(VkCommandBuffer commands, VkImage source, int depth, const Vk
           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
   VkImageBlit blit = {.srcSubresource = {aspect, 0, 0, 1}, .srcOffsets = {from[0], from[1]}, .dstSubresource = {aspect, 0, 0, 1},
                       .dstOffsets = {{0, 0, 0}, {width, height, 1}}};
-  if (same_size(&blit)) {
+  if (same_size(&blit) && smooth != SMOOTH_CONVERTS) {
     vkCmdCopyImage(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                    &(VkImageCopy){blit.srcSubresource, blit.srcOffsets[0], blit.dstSubresource, blit.dstOffsets[0], blit_extent(&blit)});
   } else {
@@ -3032,7 +3130,7 @@ static void record_read(int slot) {
           VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | COLOR_ATTACHMENT_STAGE,
           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
   const VkOffset3D whole[2] = {{0, 0, 0}, {t->width, t->height, 1}};
-  shrink(commands, t->image, t->depth, whole, width, height, smooth);
+  shrink(commands, t->image, t->depth, whole, width, height, t->shadow_view ? SMOOTH_CONVERTS : smooth);
   barrier(commands, t->image, aspect, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
   VkBufferImageCopy region = {.imageSubresource = {aspect, 0, 0, 1}, .imageExtent = {(uint32_t)width, (uint32_t)height, 1}};
@@ -3201,10 +3299,10 @@ static void poke(int depth, int x, int y, int pixels, uint32_t rgba, float depth
     return;
   }
   VkDeviceSize bytes = (VkDeviceSize)width * (VkDeviceSize)height * BYTES_PER_PIXEL;
-  VkDeviceSize at = vk_ring_take(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
+  VkDeviceSize at = take_room(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
   if (at == (VkDeviceSize)-1) {
     finish_commands();
-    at = vk_ring_take(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
+    at = take_room(&vk.frame->staging, bytes, BYTES_PER_PIXEL);
   }
   uint32_t value = rgba;
   if (depth) memcpy(&value, &depth_value, sizeof value);

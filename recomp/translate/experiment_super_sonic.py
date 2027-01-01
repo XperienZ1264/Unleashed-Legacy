@@ -294,6 +294,11 @@ static void super_sonic_step(uint32_t sonic, float step) {
 HOOKS = [
     # Which of his six pairs of hands are shown, a bit each from the one in r3's third word on.
     ("f_801f3ff0", "if (1) { cpu.lr = 0x801f4040u; f_801f42f8(); }\n", "cpu.r[3] = super_sonic_hands(cpu.r[3], rd32(cpu.r[30] + 8));", "uint32_t super_sonic_hands(uint32_t shown, uint32_t first);"),
+    # The shadow of who is played is drawn from here to there, with the model in r30; and a piece of a model, in r3, is about to be. Each
+    # is asked about when he is drawn, and not for his shadow, which had all his hands at once.
+    ("f_800940cc", "if (1) { cpu.lr = 0x8009431cu; f_804a7cf0(); }\n", "modern_shadow_of(cpu.r[30]);", "void modern_shadow_of(uint32_t model);"),
+    ("f_800940cc", "if (1) { cpu.lr = 0x800943b4u; f_80093dd4(); }\n", "modern_shadow_of(0);", "void modern_shadow_of(uint32_t model);"),
+    ("f_804a7cd0", "cpu.r[12] = rd32((cpu.r[13] + -2824));\n", "if (modern_shadow_hides(cpu.r[3])) { cpu.r[3] = 0; return; }", "int modern_shadow_hides(uint32_t piece);"),
     # A step of Sonic's, in r31, may have to be heard, on whatever is under him: not while he flies.
     ("f_800e7cf0", "wr32((cpu.r[30] + 108), double_to_single(cpu.f[1]));\n", "if (super_sonic_is(cpu.r[31]) && super_flight_on()) goto L_800e7ea0;", "int super_sonic_is(uint32_t sonic); int super_flight_on(void);"),
     # The results show the rank, in r4, and he reacts to it.

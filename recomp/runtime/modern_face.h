@@ -8,6 +8,9 @@ void modern_face_drawn(uint32_t world, uint32_t view);
 void modern_face_pose(uint32_t model, float seconds);
 // The parts of the model that are shown, a bit each from `first`, which the game asks for right after it. The same, with his mouth.
 uint32_t modern_face_shown(uint32_t shown, uint32_t first);
+// The shadow of who is played is drawn, with this model, until this is called with 0; and whether a piece of it is left out.
+void modern_shadow_of(uint32_t model);
+int modern_shadow_hides(uint32_t piece);
 // For the next poses: he smiles with his mouth open, or has his eyes closed. Asked for each frame.
 void modern_face_smiles(void);
 void modern_face_eyes_closed(void);

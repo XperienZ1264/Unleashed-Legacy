@@ -26,6 +26,7 @@ void *memmem(const void *hay, size_t hay_bytes, const void *needle, size_t needl
 #define fsync(descriptor) _commit(descriptor)
 #define rename(from, to) win_rename(from, to)
 int win_rename(const char *from, const char *to);  // Replaces `to`, as on POSIX.
+void win_start_thread(void *(*run)(void *), size_t stack);  // Its stack takes memory only as it is used.
 
 // Short sleeps: mingw's nanosleep rounds up to Windows' timer, a millisecond at best and
 // 15.6 by default, which turned the commands thread's 50 µs naps and the game's idle waits

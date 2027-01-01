@@ -5,7 +5,8 @@ hold of poles and doors with the button on the right.
 f_801c661c is what he does while he holds something, and throws it when the jump's bit (8) is in
 the controller's word. f_801991a0 has his stick read by f_801bc5a4, which sets +48 for a frame when
 it has been tilted twice, and that starts the dash (f_801ca178): afterwards werehog_dash, in
-recomp/runtime/werehog_moves.c, sets it by the trigger instead. f_803245dc puts the button's sign over
+recomp/runtime/werehog_moves.c, sets it by the trigger instead, and takes the dash's mark (+79) away
+when it is let go. f_801bd8e0 moves him as he runs: there werehog_slows brings his speed down. f_803245dc puts the button's sign over
 him while there is something to take hold of, and its second argument says which: werehog_prompt.
 
 By hand, on a build written before: python recomp/translate/experiment_werehog_moves.py <build dir>/generated
@@ -15,11 +16,12 @@ from pathlib import Path
 
 MARK = "/* werehog_moves */"
 INCLUDE = '#include "functions.h"\n'
-DECLARATIONS = f"{MARK} int werehog_throws(void); void werehog_dash(uint32_t); void werehog_prompt(uint32_t);\n"
+DECLARATIONS = f"{MARK} int werehog_throws(void); void werehog_dash(uint32_t); void werehog_prompt(uint32_t); double werehog_slows(double, double);\n"
 # (function, text the hook follows, the hook).
 HOOKS = [
     ("void f_801c661c(void) {", "cpu.r[0] = rotl(cpu.r[0], 0) & 0x8u;", f"{MARK} if (werehog_throws()) cpu.r[0] = 0x8u;"),
     ("void f_801991a0(void) {", "f_801bc5a4(); }", f"{MARK} werehog_dash(cpu.r[29] + 2800u);"),
+    ("void f_801bd8e0(void) {", "L_801bd9b8:;", f"{MARK} if (!cpu.r[31]) cpu.f[31] = cpu.p[31] = werehog_slows(cpu.f[31], single_to_double(rd32((cpu.r[13] + -32496))) * 0.5);"),
     ("void f_803245dc(void) {", "cpu.r[31] = cpu.r[4] | cpu.r[4];", f"{MARK} werehog_prompt(cpu.r[4]);"),
 ]
 

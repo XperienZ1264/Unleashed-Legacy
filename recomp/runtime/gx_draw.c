@@ -513,6 +513,10 @@ void gx_draw(int primitive, int count) {
                     && !vertex->expanded;
   if (!same && count == RECTANGLE_VERTICES) note_blur(&last.tev);
   else if (!same) gx_blur_step = 1;
+  static int layered;
+  const int was_layered = layered;
+  layered = gx_shadow_layer(&last.tev, primitive, count, gx_reserved, frames);
+  if (layered || was_layered) same_values = 0;
   if (!same_values) gx_transform_apply(vertex);
   if (!same_shader) {
     gx_shader_use(&last.tev, vertex);
