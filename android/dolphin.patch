@@ -1,0 +1,28 @@
+diff --git a/Source/Core/Common/DirectIOFile.cpp b/Source/Core/Common/DirectIOFile.cpp
+index bfe598d..2e88f87 100644
+--- a/Source/Core/Common/DirectIOFile.cpp
++++ b/Source/Core/Common/DirectIOFile.cpp
+@@ -154,7 +154,8 @@ bool DirectIOFile::Open(const std::string& path, AccessMode access_mode, OpenMod
+   else if (open_mode != OpenMode::Existing)
+     flags |= O_CREAT;
+ 
+-  m_fd = open(path.c_str(), flags, 0666);
++  // Unleashed Legacy: "fd:N" is a file Android already opened for the app.
++  m_fd = path.starts_with("fd:") ? dup(std::stoi(path.substr(3))) : open(path.c_str(), flags, 0666);
+ 
+ #endif
+ 
+diff --git a/Source/Core/Common/StringUtil.cpp b/Source/Core/Common/StringUtil.cpp
+index 6a49847..0e0d717 100644
+--- a/Source/Core/Common/StringUtil.cpp
++++ b/Source/Core/Common/StringUtil.cpp
+@@ -812,6 +812,9 @@ std::string CP1252ToUTF8(std::string_view input)
+ 
+ std::string SHIFTJISToUTF8(std::string_view input)
+ {
++  // Unleashed Legacy: Android has no Shift JIS. Plain letters are the same in both.
++  if (std::ranges::all_of(input, [](char c) { return static_cast<unsigned char>(c) < 0x80; }))
++    return std::string(input);
+   // return CodeToUTF8("CP932", input);
+   return CodeToUTF8("SJIS", input);
+ }

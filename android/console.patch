@@ -1,0 +1,861 @@
+diff -ruN a/recomp/runtime/cpu.h b/recomp/runtime/cpu.h
+--- a/recomp/runtime/cpu.h	2027-01-01 03:09:46.198921300 -0300
++++ b/recomp/runtime/cpu.h	2027-01-01 03:09:46.216936700 -0300
+@@ -300,6 +300,15 @@
+   if (__builtin_expect((v & 0x7f800000u) == 0x7f800000u, 0)) {
+     return as_double((uint64_t)(v & 0x80000000u) << 32 | 0x7ff0000000000000ull | (uint64_t)(v & 0x007fffffu) << 29);
+   }
++#ifdef __aarch64__
++  // Flush to zero (fpscr_mode_changed) takes in ARM what goes into the cast as well, not only what comes
++  // out as in x86: a denormal would be read as zero, and with it the colors kept in float fields that
++  // have no red and under half green (double_to_single_small). Made from its bits instead.
++  if (__builtin_expect((v & 0x7fffffffu) - 1 < 0x007fffffu, 0)) {
++    const double small = (double)(v & 0x007fffffu) * 0x1p-149;
++    return v >> 31 ? -small : small;
++  }
++#endif
+   return (double)as_float(v);
+ }
+ 
+diff -ruN a/recomp/runtime/debug.c b/recomp/runtime/debug.c
+--- a/recomp/runtime/debug.c	2027-01-01 03:09:46.235229400 -0300
++++ b/recomp/runtime/debug.c	2027-01-01 03:09:46.255295600 -0300
+@@ -19,6 +19,9 @@
+ #include <unistd.h>
+ #endif
+ 
++#ifdef __ANDROID__
++#include "velocidad.h"
++#endif
+ #include "audio.h"
+ #include "cpu.h"
+ #include "debug.h"
+@@ -322,6 +325,9 @@
+   // whose pictures come from more than one.
+   else if (frame_log == 3) fprintf(stderr, "frame %.2f thread %08x\n", (double)gap_ms, rd32(CURRENT_THREAD));
+   else if (frame_log) fprintf(stderr, "frame %.2f\n", (double)gap_ms);
++#ifdef __ANDROID__
++  velocidad_cuadro(gap_ms, (float)(stage_ticks[STAGE_IDLE] / 60750.0));
++#endif
+   static long switches_before;
+   struct rusage usage;
+   getrusage(RUSAGE_SELF, &usage);
+diff -ruN a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
+--- a/recomp/runtime/gx_vulkan.c	2027-01-01 03:09:46.274311800 -0300
++++ b/recomp/runtime/gx_vulkan.c	2027-01-01 03:09:46.293327600 -0300
+@@ -144,6 +144,12 @@
+ static uint32_t block_bytes[GX_CONSTANT_BLOCKS], block_offsets[GX_CONSTANT_BLOCKS];
+ static unsigned blocks_waiting;
+ 
++#ifdef __ANDROID__
++#include "ventana.h"
++#define SUBOPTIMAL_IS_FINE 1  // Android's way of saying it turns the picture itself (gx_vulkan_device.c).
++#else
++#define SUBOPTIMAL_IS_FINE 0
++#endif
+ static void window_prepare(void) { glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); }
+ 
+ static void window_ready(struct GLFWwindow *window) { vk_create_instance_and_surface(window); }
+@@ -1908,7 +1914,7 @@
+   TIMELINE_BEGIN("to the display");
+   VkResult presented = vkQueuePresentKHR(vk.queue, &info);
+   TIMELINE_END("to the display");
+-  shown_outdated |= presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR;
++  shown_outdated |= (presented == VK_SUBOPTIMAL_KHR && !SUBOPTIMAL_IS_FINE) || presented == VK_ERROR_OUT_OF_DATE_KHR;
+ }
+ 
+ static void show_between(uint64_t when) {
+@@ -2080,6 +2086,10 @@
+ }
+ 
+ static void present(const GxRectangle *from) {
++#ifdef __ANDROID__
++  // While the player is out of the game this waits in there, and the game with it.
++  if (vk.surface && android_window_changed()) held_show.waiting = held_between.count = 0, shown_outdated = 0, vk_create_swapchain();
++#endif
+   closeup_give_up("the picture was shown");
+   // Until the window appears (window.c), pictures only count their draws and aren't shown:
+   // the window is hidden, and showing them would hold the game to the display's pace.
+@@ -2147,7 +2157,7 @@
+   VkResult acquired = vk.swapchain && !unshown ? vkAcquireNextImageKHR(vk.device, vk.swapchain, ACQUIRE_TIMEOUT_NS, frame->image_ready, VK_NULL_HANDLE, &image_index) : VK_NOT_READY;
+   TIMELINE_END("window picture");
+   int showing = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
+-  outdated = turned || acquired == VK_SUBOPTIMAL_KHR || acquired == VK_ERROR_OUT_OF_DATE_KHR;
++  outdated = turned || (acquired == VK_SUBOPTIMAL_KHR && !SUBOPTIMAL_IS_FINE) || acquired == VK_ERROR_OUT_OF_DATE_KHR;
+   if (showing) {
+     vk_window_test_stall(frame->draw);
+     blit_to_window(frame->draw, image_index, from);
+diff -ruN a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
+--- a/recomp/runtime/gx_vulkan_device.c	2027-01-01 03:09:46.311840500 -0300
++++ b/recomp/runtime/gx_vulkan_device.c	2027-01-01 03:09:46.330853700 -0300
+@@ -4,6 +4,9 @@
+ #include "timeline.h"
+ #include "gx_between.h"
+ #include "gx_vulkan.h"
++#ifdef __ANDROID__
++#include "velocidad.h"
++#endif
+ #include "video_menu.h"
+ 
+ #include <GLFW/glfw3.h>
+@@ -531,12 +534,38 @@
+   return !width || !height || (vk.swap_window_width == width && vk.swap_window_height == height);
+ }
+ 
++#ifdef __ANDROID__
++#include <unistd.h>
++#include "ventana.h"
++static int surface_lost;
++#endif
++
+ void vk_create_swapchain(void) {
+   vkDeviceWaitIdle(vk.device);
+   vk_overlay_forget_swapchain();
+   vk_post_forget_swapchain();
+   VkSurfaceCapabilitiesKHR capabilities;
++#ifdef __ANDROID__
++  // Android takes the window away when the player leaves and gives another on coming back: the surface is made again.
++again:
++  if (android_window_changed() || surface_lost) {
++    if (vk.swapchain) vkDestroySwapchainKHR(vk.device, vk.swapchain, 0);
++    if (vk.surface) vkDestroySurfaceKHR(vk.instance, vk.surface, 0);
++    vk.swapchain = VK_NULL_HANDLE, vk.surface = VK_NULL_HANDLE, surface_lost = 0;
++    VkBool32 presents = VK_FALSE;
++    if (glfwCreateWindowSurface(vk.instance, 0, 0, &vk.surface) != VK_SUCCESS || vkGetPhysicalDeviceSurfaceSupportKHR(vk.physical, vk.queue_family, vk.surface, &presents) != VK_SUCCESS || !presents) {
++      surface_lost = 1, usleep(50000);
++      goto again;
++    }
++    fprintf(stderr, "vulkan: the window is another one\n");
++  }
++  if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &capabilities) != VK_SUCCESS) {
++    surface_lost = 1, usleep(50000);
++    goto again;
++  }
++#else
+   vk_check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &capabilities), "reading the surface");
++#endif
+   int width, height;
+   window_size(&width, &height);
+   VkExtent2D extent = capabilities.currentExtent;
+@@ -552,10 +581,24 @@
+   VkSwapchainCreateInfoKHR info = {
+     .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = vk.surface, .minImageCount = images,
+     .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent, .imageArrayLayers = 1,
+-    .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT), .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = capabilities.currentTransform,
++    .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT), .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, 
++#ifdef __ANDROID__
++    // The phone's screen stands upright and the game lies down: Android turns the picture, and calls that suboptimal.
++    .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
++#else
++    .preTransform = capabilities.currentTransform,
++#endif
++
+     .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = choose_present_mode(), .clipped = VK_TRUE, .oldSwapchain = old,
+   };
++#ifdef __ANDROID__
++  if (vkCreateSwapchainKHR(vk.device, &info, 0, &vk.swapchain) != VK_SUCCESS) {
++    vk.swapchain = old, surface_lost = 1, usleep(50000);
++    goto again;
++  }
++#else
+   vk_check(vkCreateSwapchainKHR(vk.device, &info, 0, &vk.swapchain), "creating the swapchain");
++#endif
+   for (uint32_t i = 0; i < vk.swap_count; i++) vkDestroySemaphore(vk.device, vk.swap_done[i], 0);
+   if (old) vkDestroySwapchainKHR(vk.device, old, 0);
+   vk.swap_extent = extent;
+@@ -601,6 +644,32 @@
+ }
+ 
+ // Waits for this frame's last turn on the card, then readies it for another.
++#ifdef __ANDROID__
++// How long the card took with each batch, for the speed asked of Android (port/velocidad.c).
++static VkQueryPool batch_times;
++static int batch_timed[FRAMES_IN_FLIGHT];
++static void batch_time(Frame *frame, int end) {
++  const uint32_t at = (uint32_t)(frame - vk.frames);
++  if (!end) batch_timed[at] = velocidad_pedida;
++  if (!batch_timed[at]) return;
++  if (!batch_times) {
++    VkQueryPoolCreateInfo info = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * FRAMES_IN_FLIGHT};
++    vk_check(vkCreateQueryPool(vk.device, &info, 0, &batch_times), "making the batches' times");
++  }
++  if (!end) vkCmdResetQueryPool(frame->draw, batch_times, 2 * at, 2);
++  vkCmdWriteTimestamp(frame->draw, end ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, batch_times, 2 * at + (uint32_t)end);
++}
++static void batch_took(Frame *frame) {
++  const uint32_t at = (uint32_t)(frame - vk.frames);
++  uint64_t t[2];
++  if (!batch_timed[at] || vkGetQueryPoolResults(vk.device, batch_times, 2 * at, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] < t[0]) return;
++  velocidad_grafica((uint64_t)((double)(t[1] - t[0]) * vk.limits.timestampPeriod));
++}
++#else
++#define batch_time(frame, end) ((void)0)
++#define batch_took(frame) ((void)0)
++#endif
++
+ void vk_frame_begin(Frame *frame) {
+   if (frame->submitted) {
+     TIMELINE_BEGIN("waiting for the chip");
+@@ -608,6 +677,7 @@
+     TIMELINE_END("waiting for the chip");
+     vk_check(vkResetFences(vk.device, 1, &frame->fence), "resetting a fence");
+     frame->submitted = 0;
++    batch_took(frame);
+   }
+   for (int i = 0; i < frame->retired_count; i++) {
+     Retired *old = &frame->retired[i];
+@@ -623,6 +693,7 @@
+   vk_check(vkResetCommandPool(vk.device, frame->pool, 0), "resetting commands");
+   VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+   vk_check(vkBeginCommandBuffer(frame->draw, &begin), "starting commands");
++  batch_time(frame, 0);
+   vk.frame = frame;
+ }
+ 
+@@ -633,6 +704,10 @@
+     vk_check(vkEndCommandBuffer(frame->upload), "finishing commands");
+     buffers[count++] = frame->upload;
+   }
++  batch_time(frame, 1);
++#ifdef __ANDROID__
++  velocidad_hilo_graficos();
++#endif
+   vk_check(vkEndCommandBuffer(frame->draw), "finishing commands");
+   buffers[count++] = frame->draw;
+   VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+diff -ruN a/recomp/runtime/letter_shapes.c b/recomp/runtime/letter_shapes.c
+--- a/recomp/runtime/letter_shapes.c	2027-01-01 03:09:46.349338800 -0300
++++ b/recomp/runtime/letter_shapes.c	2027-01-01 03:09:46.368354400 -0300
+@@ -89,6 +89,50 @@
+   pthread_mutex_unlock(&lock);
+   return shape;
+ }
++#elif defined(__ANDROID__)
++enum { EM = 160, KEPT = 4096, FULL = 255 };
++typedef struct { uint32_t key; LetterShape shape; } Kept;
++uint8_t *letras_glyph(int face, int code, int em, float measures[3], int *width, int *height);  // port/letras.c
++
++static int make_shape(int face, int code, LetterShape *out) {
++  float m[3];  // Advance, left edge and top edge, in pixels.
++  int w, h;
++  uint8_t *ink = letras_glyph(face, code, EM, m, &w, &h);
++  if (w < 0) return 0;
++  out->advance = m[0] / EM;
++  if (!ink) return 1;
++  uint32_t *sum = calloc((size_t)(w + 1) * (size_t)(h + 1), sizeof *sum);
++  if (!sum) { free(ink); return 0; }
++  for (int y = 0; y < h; y++) {
++    uint32_t row = 0;
++    for (int x = 0; x < w; x++) {
++      row += ink[y * w + x];
++      sum[(size_t)(y + 1) * (size_t)(w + 1) + (size_t)x + 1] = sum[(size_t)y * (size_t)(w + 1) + (size_t)x + 1] + row;
++    }
++  }
++  free(ink);
++  out->w = w, out->h = h, out->sum = sum;
++  out->left = m[1] / EM, out->right = (m[1] + (float)w) / EM, out->top = m[2] / EM, out->bottom = (m[2] - (float)h) / EM;
++  return 1;
++}
++
++const LetterShape *letter_shape(int face, int code) {
++  static Kept kept[KEPT];
++  static int count;
++  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++  const uint32_t key = (uint32_t)(face + 1) << 24 | (uint32_t)code;
++  if (code <= 0 || code > 0xffff) return 0;
++  pthread_mutex_lock(&lock);
++  uint32_t at = key * 2654435761u >> 20;
++  while (kept[at].key && kept[at].key != key) at = (at + 1) % KEPT;
++  if (!kept[at].key && count < KEPT * 3 / 4) {
++    if (!make_shape(face, code, &kept[at].shape)) kept[at].shape.advance = -1;
++    kept[at].key = key, count++;
++  }
++  const LetterShape *shape = kept[at].key && kept[at].shape.advance >= 0 ? &kept[at].shape : 0;
++  pthread_mutex_unlock(&lock);
++  return shape;
++}
+ #else
+ const LetterShape *letter_shape(int face, int code) { (void)face; (void)code; return 0; }  // Only written on Windows for now (ui_canvas.c).
+ enum { FULL = 128 };
+diff -ruN a/recomp/runtime/map_screens_words.h b/recomp/runtime/map_screens_words.h
+--- a/recomp/runtime/map_screens_words.h	2027-01-01 03:09:46.386753900 -0300
++++ b/recomp/runtime/map_screens_words.h	2027-01-01 03:09:46.405773300 -0300
+@@ -1,6 +1,10 @@
+ // The words of the port's own screens over the world map (map_screens.c), in the order of
+ // WORDS_JAPANESE and on (options_words.h).
+ #pragma once
++#ifdef __ANDROID__
++#include <sys/mman.h>
++#undef MAP_LOCKED  // mman.h's, never used where these are.
++#endif
+ 
+ typedef enum {
+   MAP_REGIONS, MAP_STAGES, MAP_DETAIL, MAP_SUMMARY, MAP_ALL, MAP_ACTS, MAP_MISSIONS, MAP_MISSION, MAP_BOSS, MAP_ACT, MAP_RANK, MAP_RECORD, MAP_NO_RECORD, MAP_MEDALS, MAP_WITH_SONIC, MAP_WITH_WEREHOG,
+diff -ruN a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
+--- a/recomp/runtime/options_menu.c	2027-01-01 03:09:46.425277300 -0300
++++ b/recomp/runtime/options_menu.c	2027-01-01 03:09:46.444706700 -0300
+@@ -29,6 +29,9 @@
+ #include "savestate.h"
+ #include "timeline.h"
+ #include "window_options.h"
++#ifdef __ANDROID__
++#include "velocidad.h"
++#endif
+ 
+ #define state options_state
+ 
+@@ -39,6 +42,15 @@
+ // The screen is gone once the title misses calling for this long.
+ static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS = 300000000ull, MAP_LEAVE_NS = 180000000ull, MAP_BUSY_NS = 3000000000ull, REPEAT_AFTER_NS = 380000000ull, REPEAT_NS = 90000000ull;
+ 
++#ifdef __ANDROID__  // With no window, no other screen and no keyboard to set.
++static const OptionRow tab_rows[TABS][24] = {
++  {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
++  {HEAD_PAD, ROW_TOUCH, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
++  {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
++  {ROW_PRESET, HEAD_SCREEN, ROW_FPS, ROW_SPEED, ROW_SCALE, ROW_ASPECT, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
++   ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
++};
++#else
+ static const OptionRow tab_rows[TABS][24] = {
+   {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
+   {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
+@@ -46,6 +58,7 @@
+   {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
+    ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
+ };
++#endif
+ static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
+ enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 48 };
+ 
+@@ -131,14 +144,23 @@
+   {PAD_ICONS_XBOX, 0, "XBOX"}, {PAD_ICONS_PLAYSTATION, 0, "PLAYSTATION 5"}, {PAD_ICONS_PLAYSTATION, 1, "PLAYSTATION 4"},
+   {PAD_ICONS_SWITCH, 0, "NINTENDO PRO"}, {PAD_ICONS_SWITCH, 1, "WII CLASSIC"}, {PAD_ICONS_KEYBOARD, 0, 0},
+ };
++#ifdef __ANDROID__
++enum { ICON_SETS = sizeof icon_sets / sizeof icon_sets[0] - 1 };  // Not the keyboard's.
++#else
+ enum { ICON_SETS = sizeof icon_sets / sizeof icon_sets[0] };
++#endif
+ static int icons_place(void) {
+   for (int i = 0; i < ICON_SETS; i++) if (icon_sets[i].style == state.icons && icon_sets[i].older == (state.older[state.icons] != 0)) return i;
+   return 0;
+ }
+ 
+ static const int formats[] = {VIDEO_FORMAT_WHOLE, VIDEO_FORMAT_4_3, VIDEO_FORMAT_ORIGINAL, VIDEO_FORMAT_16_9};
+-enum { FORMATS = sizeof formats / sizeof formats[0], MOST_TEXTURES = 4, PERCENT_STEP = 25, LEAST_PERCENT = 50, MOST_PERCENT = 200 };
++#ifdef __ANDROID__
++enum { MOST_PERCENT = 100, MOST_SAMPLES = 2 };  // A phone's screen is small, and its card too.
++#else
++enum { MOST_PERCENT = 200, MOST_SAMPLES = 3 };
++#endif
++enum { FORMATS = sizeof formats / sizeof formats[0], MOST_TEXTURES = 4, PERCENT_STEP = 25, LEAST_PERCENT = 50 };
+ static int format_place(void) {
+   for (int i = 0; i < FORMATS; i++) if (formats[i] == state.format) return i;
+   return 0;
+@@ -195,7 +217,13 @@
+   case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
+   case ROW_EFFECTS: v.level = state.effects * 10; break;
+   case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
++#ifdef __ANDROID__
++  case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : say(state.preset == PRESET_BALANCED ? SAY_BALANCED : state.preset == PRESET_ULTRA ? SAY_QUALITY : SAY_PRESET_CUSTOM); break;
++  case ROW_SPEED: v.check = state.speed; break;
++  case ROW_TOUCH: snprintf(v.text, sizeof v.text, "%d%%", (int[]){30, 50, 80}[state.touch]); return v;
++#else
+   case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : state.preset == PRESET_ULTRA ? "ULTRA" : say(SAY_PRESET_CUSTOM); break;
++#endif
+   case ROW_WINDOW: {
+     int width, height;
+     if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
+@@ -343,15 +371,26 @@
+   case ROW_SCALE: if (!change_scale(step, round)) return 0; break;
+   case ROW_FULLSCREEN: state.fullscreen = !window_fullscreen(); window_request_fullscreen(state.fullscreen); break;
+   case ROW_VSYNC: state.vsync = !state.vsync; options_vsync_changed(); break;
++#ifdef __ANDROID__
++  case ROW_SPEED: velocidad_pedida = state.speed = !state.speed; break;
++  case ROW_TOUCH: if (!stepped(&state.touch, step, 0, 2, round)) return 0; break;
++  case ROW_FPS:  // One or the other, nothing in between.
++    to = round ? (state.frame_rate < OPTIONS_MOST_FPS ? OPTIONS_MOST_FPS : OPTIONS_LEAST_FPS) : step > 0 ? OPTIONS_MOST_FPS : OPTIONS_LEAST_FPS;
++    if (to == state.frame_rate) return 0;
++    state.frame_rate = to;
++    options_frame_rate_changed();
++    break;
++#else
+   case ROW_FPS:
+     if (round) {  // A press of A goes from one end to the other.
+       state.frame_rate = state.frame_rate < OPTIONS_MOST_FPS ? OPTIONS_MOST_FPS : OPTIONS_LEAST_FPS;
+     } else if (!stepped(&state.frame_rate, step, OPTIONS_LEAST_FPS, OPTIONS_MOST_FPS, 0)) return 0;
+     options_frame_rate_changed();
+     break;
++#endif
+   case ROW_BRIGHTNESS: if (!stepped(&state.brightness, step, 5, 15, round)) return 0; break;
+   case ROW_MSAA:
+-    for (to = 0; 2 << to <= gx_samples_most;) to++;  // The highest step the card can do.
++    for (to = 0; to < MOST_SAMPLES && 2 << to <= gx_samples_most;) to++;  // The highest step the card can do.
+     if (!stepped(&state.samples, step, 0, to, round)) return 0;
+     gx_samples_wanted = 1 << state.samples;
+     break;
+@@ -785,7 +824,7 @@
+     draw_figure(c, item, &value);
+     Area p = right_panel();
+     float y = p.y + 296;
+-    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
++    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : state.preset == PRESET_ULTRA ? SAY_PRESET_ULTRA_ABOUT : SAY_BALANCED_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
+     y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
+     if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
+     if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
+diff -ruN a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
+--- a/recomp/runtime/options_state.h	2027-01-01 03:09:46.462727700 -0300
++++ b/recomp/runtime/options_state.h	2027-01-01 03:09:46.481249400 -0300
+@@ -6,13 +6,21 @@
+ #include "video_menu.h"
+ 
+ // How finely shadows are drawn, by its step in the menu: 0 for the Wii's way, then 512 to 8192.
++#ifdef __ANDROID__
++enum { MOST_SHADOWS = 3 };  // Up to 2048: a phone's card.
++#else
+ enum { MOST_SHADOWS = 5 };
++#endif
+ static inline int options_shadow_size(int step) { return step ? 256 << step : 0; }
+ 
+ enum { OPTIONS_LEAST_FPS = 30, OPTIONS_MOST_FPS = 60 };
+ 
+ // What the ready-made graphics set, all together: the Wii's, the most there is, or the player's own.
++#ifdef __ANDROID__
++enum { PRESET_CUSTOM, PRESET_WII, PRESET_BALANCED, PRESET_ULTRA, PRESETS };
++#else
+ enum { PRESET_CUSTOM, PRESET_WII, PRESET_ULTRA, PRESETS };
++#endif
+ typedef struct {
+   int frame_rate, scale_numerator, scale_denominator, scale_percent, format, smooth, sharpness, brightness, contrast, saturation, lines, textures, samples, samples_alpha,
+       light, shadows, blur, films;
+@@ -42,6 +50,10 @@
+   int format, smooth, sharpness, brightness, contrast, saturation, lines;  // In tenths; brightness, contrast and saturation leave it as it is at 10.
+   int textures;                            // The least anisotropic filtering, as a power of two: 0 leaves the game's.
+   int counter;
++#ifdef __ANDROID__
++  int speed;                               // 1 to ask Android for more speed (port/velocidad.c).
++  int touch;                               // How clearly the buttons on the screen are seen, 0 to 2.
++#endif
+   int modern_sonic;                        // SONIC_ORIGINAL, SONIC_MODERN or SONIC_SUPER (video_menu.h); kept in boost-moderno.ini.
+   int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
+   int japanese_voices, no_subtitles;
+diff -ruN a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
+--- a/recomp/runtime/options_words.c	2027-01-01 03:09:46.501783700 -0300
++++ b/recomp/runtime/options_words.c	2027-01-01 03:09:46.521799300 -0300
+@@ -27,6 +27,8 @@
+      "Wählt, welche Tasten das Spiel anzeigt. Bei Benutzung der Tastatur erscheinen deren Tasten von selbst.",
+      "Sceglie quali tasti mostra il gioco. Usando la tastiera, compaiono da soli i suoi tasti.",
+      "Elige qué botones muestra el juego. Al usar el teclado aparecen solas sus teclas."}},
++  [ROW_TOUCH] = {{"タッチボタン", "Touch Buttons", "Boutons tactiles", "Touch-Tasten", "Tasti sullo schermo", "Botones táctiles"},
++    {"画面のボタンの濃さです。コントローラーをつなぐと自動で消えます。", "How clearly the buttons on the screen are seen. They hide on their own when a controller is connected.", "Visibilité des boutons à l'écran. Ils disparaissent dès qu'une manette est connectée.", "Wie deutlich die Tasten auf dem Bildschirm zu sehen sind. Mit einem Controller verschwinden sie von selbst.", "Quanto si vedono i tasti sullo schermo. Spariscono da soli quando si collega un controller.", "Qué tanto se ven los botones en la pantalla. Se ocultan solos al conectar un mando."}},
+   [ROW_QUICK] = {{"QTEのボタン", "QTE Buttons", "Boutons des QTE", "QTE-Tasten", "Tasti dei QTE", "Botones de los QTE"},
+     {"QTEで押すボタンの順番を選びます。Wii版か、PlayStation 2版と同じ順番です。キーボードでは変わりません。",
+      "Chooses which buttons quick-time events ask for, and in what order: the Wii version's or the PlayStation 2 version's. The keyboard's stay as they are.",
+@@ -102,6 +104,10 @@
+      "Automatisch füllt das Fenster. Original behält das Format des Spiels bei. Der Rest bleibt schwarz.",
+      "Automatico riempie la finestra. Originale mantiene il formato del gioco. Il resto rimane nero.",
+      "Automático llena la ventana. Original conserva la forma para la que se dibujó el juego. Lo que sobra queda en negro."}},
++#ifdef __ANDROID__
++  [ROW_SCALE] = {{"解像度スケール", "Resolution Scale", "Échelle de résolution", "Auflösungsskala", "Scala di risoluzione", "Escala de resolución"},
++    {"画面に対する描画解像度です。低いほど軽く、電池も長持ちします。", "How finely the game is drawn, against the screen. Lower is lighter and saves battery.", "Finesse du rendu par rapport à l'écran. Plus bas, c'est plus léger et la batterie dure plus.", "Wie fein das Spiel gezeichnet wird, gemessen am Bildschirm. Niedriger ist leichter und spart Akku.", "Quanto è fine l'immagine rispetto allo schermo. Più bassa è più leggera e risparmia batteria.", "Con cuánto detalle se dibuja el juego respecto de la pantalla. Más bajo es más liviano y gasta menos batería."}},
++#else
+   [ROW_SCALE] = {{"解像度スケール", "Resolution Scale", "Échelle de résolution", "Auflösungsskala", "Scala di risoluzione", "Escala de resolución"},
+     {"ウィンドウに対する描画解像度です。高いほど鮮明ですが、グラフィックカードの負荷が増えます。最大はWiiの5倍です。",
+      "How finely the game is drawn, against the window's size. Higher is sharper and asks more of the graphics card. The most is five times the Wii's.",
+@@ -109,6 +115,7 @@
+      "Wie fein das Spiel gezeichnet wird, gemessen am Fenster. Höher ist schärfer und fordert die Grafikkarte mehr. Höchstens das Fünffache der Wii.",
+      "Quanto è fine l'immagine rispetto alla finestra. Più alta è, più è nitida e più pesa sulla scheda video. Al massimo cinque volte la Wii.",
+      "Con cuánto detalle se dibuja el juego respecto de la ventana. Más alto es más nítido y exige más a la tarjeta gráfica. El máximo es cinco veces el de Wii."}},
++#endif
+   [ROW_FULLSCREEN] = {{"フルスクリーン", "Full Screen", "Plein écran", "Vollbild", "Schermo intero", "Pantalla completa"},
+     {"画面全体に表示します。F11でも切り替えられます。", "Uses the whole screen. F11 switches it too.", "Utilise tout l'écran. F11 fait de même.",
+      "Nutzt den ganzen Bildschirm. Auch mit F11.", "Usa tutto lo schermo. Anche con F11.", "Usa toda la pantalla. También se cambia con F11."}},
+@@ -116,6 +123,12 @@
+     {"画面のちらつきや横ずれを防ぎます。オフにすると反応が少し速くなります。", "Keeps the picture from tearing. Without it the game answers slightly sooner.",
+      "Évite que l'image se déchire. Sans elle, le jeu répond un peu plus vite.", "Verhindert Bildrisse. Ohne reagiert das Spiel etwas schneller.",
+      "Evita che l'immagine si spezzi. Senza, il gioco risponde un po' prima.", "Evita que la imagen se corte. Sin él, el juego responde un poco antes."}},
++#ifdef __ANDROID__
++  [ROW_FPS] = {{"FPS上限", "FPS Limit", "Limite de FPS", "FPS-Limit", "Limite FPS", "Límite de FPS"},
++    {"1秒間のコマ数、30か60です。60はなめらかですが、電池を多く使い、端末が熱くなります。", "Pictures a second: 30 or 60. 60 is smoother, uses more battery and warms the phone more.", "Images par seconde : 30 ou 60. À 60, c'est plus fluide, mais le téléphone chauffe et consomme plus.", "Bilder pro Sekunde: 30 oder 60. 60 ist flüssiger, braucht mehr Akku und erwärmt das Handy mehr.", "Fotogrammi al secondo: 30 o 60. A 60 è più fluido, ma consuma più batteria e scalda di più.", "Cuadros por segundo: 30 o 60. A 60 es más fluido, gasta más batería y calienta más el celular."}},
++  [ROW_SPEED] = {{"高パフォーマンス", "High Performance", "Hautes performances", "Hohe Leistung", "Prestazioni elevate", "Alto rendimiento"},
++    {"端末にもっと速く動くように頼みます。60 FPSを保ちやすくなりますが、電池を多く使い、熱くなります。", "Asks the phone to run faster. Helps to keep 60 FPS, uses more battery and warms the phone more.", "Demande au téléphone d'aller plus vite. Aide à tenir 60 FPS, mais il chauffe et consomme plus.", "Bittet das Handy um mehr Tempo. Hilft, 60 FPS zu halten, braucht mehr Akku und erwärmt es mehr.", "Chiede al telefono di andare più veloce. Aiuta a tenere 60 FPS, ma consuma e scalda di più.", "Le pide al celular más velocidad. Ayuda a mantener 60 FPS, gasta más batería y calienta más."}},
++#else
+   [ROW_FPS] = {{"FPS上限", "FPS Limit", "Limite de FPS", "FPS-Limit", "Limite FPS", "Límite de FPS"},
+     {"1秒間のコマ数、30から60まで。すぐに変わります。",
+      "Pictures a second, 30 to 60, changed at once. Higher is smoother.",
+@@ -123,6 +136,7 @@
+      "Bilder pro Sekunde, 30 bis 60, sofort. Höher ist flüssiger.",
+      "Fotogrammi al secondo, da 30 a 60, subito. Più alto è più fluido.",
+      "Cuadros por segundo, de 30 a 60, al instante. Más alto es más fluido."}},
++#endif
+   [ROW_BRIGHTNESS] = {{"明るさ", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
+     {"画面の明るさです。100%がゲーム本来の明るさです。", "How bright the picture is. 100% is the game's own.", "Luminosité de l'image. 100 % est celle du jeu.",
+      "Helligkeit des Bildes. 100 % ist die des Spiels.", "Luminosità dell'immagine. 100% è quella del gioco.", "El brillo de la imagen. 100% es el propio del juego."}},
+@@ -230,12 +244,19 @@
+     "So nah wie möglich an der Wii: ihre Auflösung, 30 FPS und keine Verbesserungen.",
+     "Il più vicino possibile alla Wii: la sua risoluzione, 30 FPS e nessun miglioramento.",
+     "Lo más parecido a la Wii: su resolución, 30 FPS y sin mejoras gráficas."},
++#ifdef __ANDROID__
++  [SAY_PRESET_ULTRA_ABOUT] = {"この端末向けの最高画質です。FPSは変わりません。電池を多く使います。", "The best picture for a phone. Leaves the FPS as they are and uses more battery.", "La plus belle image pour un téléphone. Ne change pas les FPS et consomme plus.", "Das beste Bild für ein Handy. Lässt die FPS, wie sie sind, und braucht mehr Akku.", "L'immagine migliore per un telefono. Non cambia gli FPS e consuma più batteria.", "La mejor imagen para un celular. No cambia los FPS y gasta más batería."},
++#else
+   [SAY_PRESET_ULTRA_ABOUT] = {"すべて最高画質、60フレームです。高性能なグラフィックカードが必要です。",
+     "Everything at its highest, at 60 FPS. Needs a powerful graphics card.",
+     "Tout au maximum, à 60 FPS. Demande une carte graphique puissante.",
+     "Alles auf Maximum, mit 60 FPS. Braucht eine starke Grafikkarte.",
+     "Tutto al massimo, a 60 FPS. Richiede una scheda video potente.",
+     "Todo al máximo, a 60 FPS. Necesita una tarjeta gráfica potente."},
++#endif
++  [SAY_BALANCED] = {"バランス", "BALANCED", "ÉQUILIBRÉ", "AUSGEWOGEN", "BILANCIATO", "EQUILIBRADO"},
++  [SAY_QUALITY] = {"高画質", "QUALITY", "QUALITÉ", "QUALITÄT", "QUALITÀ", "CALIDAD"},
++  [SAY_BALANCED_ABOUT] = {"画質と電池のバランスがよい設定です。FPSは変わりません。", "A clean picture without spending too much battery. Leaves the FPS as they are.", "Une image nette sans trop consommer. Ne change pas les FPS.", "Ein sauberes Bild, ohne zu viel Akku zu brauchen. Lässt die FPS, wie sie sind.", "Un'immagine pulita senza consumare troppo. Non cambia gli FPS.", "Buena imagen sin gastar demasiada batería. No cambia los FPS."},
+   [SAY_PRESET_CUSTOM] = {"カスタム", "CUSTOM", "PERSONNALISÉ", "EIGENE", "PERSONALE", "PERSONALIZADO"},
+   [SAY_CUSTOM] = {"カスタム", "CUSTOM", "PERSO", "EIGENE", "PERSONALIZZATA", "PROPIA"},
+   [SAY_LATER] = {"この項目はまだ使えません。", "Not available yet.", "Pas encore disponible.", "Noch nicht verfügbar.", "Non ancora disponibile.", "Todavía no está disponible."},
+diff -ruN a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
+--- a/recomp/runtime/options_words.h	2027-01-01 03:09:46.540818800 -0300
++++ b/recomp/runtime/options_words.h	2027-01-01 03:09:46.559814600 -0300
+@@ -5,9 +5,9 @@
+ 
+ typedef enum {
+   ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES,
+-  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
++  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_TOUCH, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
+   HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS,
+-  HEAD_SCREEN, ROW_PRESET, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
++  HEAD_SCREEN, ROW_PRESET, ROW_SPEED, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
+   HEAD_QUALITY, ROW_MSAA, ROW_ALPHA, ROW_SMOOTH, ROW_TEXTURES,
+   HEAD_SHADOWS, ROW_SHADOWS, ROW_GI,
+   HEAD_EFFECTS, ROW_BLUR, ROW_FILMS,
+@@ -22,7 +22,7 @@
+   SAY_SYSTEM, SAY_CONTROLS, SAY_AUDIO, SAY_VIDEO,  // The tabs, in order.
+   SAY_CHANGE, SAY_SELECT, SAY_BACK, SAY_YES, SAY_NO, SAY_ORIGINAL, SAY_MODERN, SAY_IMPROVED, SAY_AUTO, SAY_MONO, SAY_STEREO, SAY_SURROUND, SAY_HEADPHONES,
+   SAY_CONFIGURE, SAY_KEYBOARD, SAY_CUSTOM, SAY_LATER, SAY_KEYS_FOR, SAY_KEYS_ABOUT, SAY_KEYS_RESET, SAY_KEYS_RESET_ABOUT, SAY_PRESS, SAY_PRESS_ABOUT,
+-  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_COUNT
++  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_BALANCED, SAY_BALANCED_ABOUT, SAY_QUALITY, SAY_COUNT
+ } OptionSay;
+ extern const char *const says[SAY_COUNT][WORDS_LANGUAGES];
+ 
+diff -ruN a/recomp/runtime/pads.c b/recomp/runtime/pads.c
+--- a/recomp/runtime/pads.c	2027-01-01 03:09:46.578831800 -0300
++++ b/recomp/runtime/pads.c	2027-01-01 03:09:46.600502400 -0300
+@@ -158,8 +158,60 @@
+   if (SDL_GamepadHasSensor(pad->gamepad, type)) SDL_SetGamepadSensorEnabled(pad->gamepad, type, true);
+ }
+ 
++#ifdef __ANDROID__
++// The buttons on the screen (tactil.h) are one more controller, an Xbox one, there only while no other is.
++#include "tactil.h"
++static SDL_Joystick *touch;
++static SDL_JoystickID touch_id;
++
++static void touch_add(void) {
++  SDL_VirtualJoystickDesc desc;
++  SDL_INIT_INTERFACE(&desc);
++  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
++  desc.naxes = SDL_GAMEPAD_AXIS_COUNT, desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
++  desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1, desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
++  desc.name = "Touch screen", desc.vendor_id = 0x045e, desc.product_id = 0x02ea;
++  touch_id = SDL_AttachVirtualJoystick(&desc);
++  touch = touch_id ? SDL_OpenJoystick(touch_id) : 0;
++  touch_show(touch != 0);
++}
++
++// Gives its place to a controller, with no moment in between without one that the game would warn of.
++static void touch_leave(void) {
++  Pad *pad = pad_with(touch_id);
++  touch_show(0);
++  if (pad) {
++    if (pad->player >= 0) input_pad_buttons(pad->player, 0);
++    SDL_CloseGamepad(pad->gamepad);
++    pad->gamepad = 0;
++    pad_count--;
++  }
++  SDL_CloseJoystick(touch);
++  SDL_DetachVirtualJoystick(touch_id);
++  touch = 0, touch_id = 0;
++}
++
++static void touch_poll(void) {
++  enum { WAIT_MS = 1500 };  // For one that was already connected when the game started.
++  int others = 0;
++  for (int i = 0; i < PADS; i++) others += pads[i].gamepad && pads[i].id != touch_id;
++  if (!touch && !others && !SDL_HasGamepad() && SDL_GetTicks() > WAIT_MS) touch_add();
++  if (!touch) return;
++  TouchState now = touch_state();
++  for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++) SDL_SetJoystickVirtualButton(touch, i, now.buttons >> i & 1);
++  for (int i = 0; i < 2; i++) {
++    SDL_SetJoystickVirtualAxis(touch, SDL_GAMEPAD_AXIS_LEFTX + i, (Sint16)(now.left[i] * 32767));
++    SDL_SetJoystickVirtualAxis(touch, SDL_GAMEPAD_AXIS_RIGHTX + i, (Sint16)(now.right[i] * 32767));
++    SDL_SetJoystickVirtualAxis(touch, SDL_GAMEPAD_AXIS_LEFT_TRIGGER + i, now.triggers[i] ? 32767 : -32768);
++  }
++}
++#endif
++
+ static void pad_added(SDL_JoystickID id) {
+   if (pad_with(id)) return;
++#ifdef __ANDROID__
++  if (touch && id != touch_id) touch_leave();
++#endif
+   Pad *pad = 0;
+   for (int i = 0; i < PADS && !pad; i++) {
+     if (!pads[i].gamepad) pad = &pads[i];
+@@ -223,6 +275,9 @@
+   // The player's remote lets go of everything, and leaves unless a keyboard or mouse keeps it.
+   input_pad_buttons(player, 0);
+   int keys = player == 0 && pad_icons_keys_now() && key_map_wanted();  // Sonic Unleashed's, in use when it went off.
++#ifdef __ANDROID__
++  keys = 1;  // The buttons on the screen take over at once.
++#endif
+   if (!keys && !(controllers_player(player)->sources & (SOURCE_KEYBOARD | SOURCE_MOUSE))) input_connect(player, 0);
+   fprintf(stderr, "controllers: player %d's %s disconnected\n", player + 1, pad->name);
+ }
+@@ -555,6 +610,9 @@
+   pthread_mutex_unlock(&command_lock);
+   for (int i = 0; i < count; i++) run_virtual(taken[i]);
+   virtual_sensors();
++#ifdef __ANDROID__
++  touch_poll();
++#endif
+   SDL_UpdateGamepads();
+   SDL_Event event;
+   while (SDL_PollEvent(&event)) {
+diff -ruN a/recomp/runtime/player_env.c b/recomp/runtime/player_env.c
+--- a/recomp/runtime/player_env.c	2027-01-01 03:09:46.620484600 -0300
++++ b/recomp/runtime/player_env.c	2027-01-01 03:09:46.639498700 -0300
+@@ -8,7 +8,7 @@
+ char *getenv(const char *name);
+ 
+ char *player_getenv(const char *name) {
+-  static const char *const known[] = {"WII_RECOMP_SAVES", "WII_RECOMP_LANGUAGE", "WII_RECOMP_SHADER_CACHE", "WII_RECOMP_TITLE_DATA", "WII_RECOMP_CACHE",
++  static const char *const known[] = {"WII_RECOMP_SAVES", "WII_RECOMP_NATIVE", "WII_RECOMP_VIDEO_SETTINGS", "WII_RECOMP_LANGUAGE", "WII_RECOMP_SHADER_CACHE", "WII_RECOMP_TITLE_DATA", "WII_RECOMP_CACHE",
+     "WII_RECOMP_GAPS", "WII_RECOMP_REMOTE_SLOTS", "WII_RECOMP_REMOTES", "WII_RECOMP_CONTROLLERS", "WII_RECOMP_CERTIFICATES", "WII_RECOMP_MEMORY_CARD_A",
+     "WII_RECOMP_SHOP_SERVER", "HOME", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "PATH", "VK_DRIVER_FILES"};
+   for (unsigned i = 0; i < sizeof known / sizeof *known; i++) if (!strcmp(name, known[i])) return getenv(name);
+diff -ruN a/recomp/runtime/threads.c b/recomp/runtime/threads.c
+--- a/recomp/runtime/threads.c	2027-01-01 03:09:46.658937500 -0300
++++ b/recomp/runtime/threads.c	2027-01-01 03:09:46.679960000 -0300
+@@ -3,7 +3,7 @@
+ #define _XOPEN_SOURCE 700
+ #include <stdio.h>
+ #include <stdlib.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__ANDROID__)
+ #include <ucontext.h>
+ #endif
+ 
+@@ -55,6 +55,29 @@
+ typedef struct {
+   uint64_t x19_to_x30[12], stack, d8_to_d15[8], padding;
+ } CallerRegisters;
++#ifdef __ANDROID__
++// Android's C library has no ucontext, so the same record serves both ways of saving.
++typedef CallerRegisters ucontext_t;
++__attribute__((naked, returns_twice, noinline)) static int context_capture(CallerRegisters *context) {  // 0, then 1 once resumed.
++  __asm__(
++      "stp x19, x20, [x0, #0]\n"
++      "stp x21, x22, [x0, #16]\n"
++      "stp x23, x24, [x0, #32]\n"
++      "stp x25, x26, [x0, #48]\n"
++      "stp x27, x28, [x0, #64]\n"
++      "stp x29, x30, [x0, #80]\n"
++      "mov x9, sp\n"
++      "str x9, [x0, #96]\n"
++      "stp d8, d9, [x0, #104]\n"
++      "stp d10, d11, [x0, #120]\n"
++      "stp d12, d13, [x0, #136]\n"
++      "stp d14, d15, [x0, #152]\n"
++      "mov w0, #0\n"
++      "ret\n");
++}
++#define getcontext(context) context_capture(context)
++#define setcontext(context) return_to_caller(context)
++#endif
+ #elif defined(__x86_64__)
+ #define RECORDS_CALLER 1
+ typedef struct {
+@@ -338,6 +361,29 @@
+   running = slot;
+   start_on_stack(top, top - FIRST_COMMIT, stack);
+ }
++#elif defined(__ANDROID__)
++// Android's C library has no ucontext. Stacks come from mmap, as malloc's addresses carry tags there.
++#include <sys/mman.h>
++__attribute__((naked, noreturn)) static void start_on_stack(void *top) {
++  __asm__("mov sp, x0\nmov x29, xzr\nmov x30, xzr\nb thread_start\n");
++}
++
++static void free_stack(Slot *slot) {
++  if (slot->stack && !stack_in_use(slot)) munmap(slot->stack, HOST_STACK_BYTES);
++  slot->stack = 0;
++}
++
++static void start_fresh(Slot *slot, uint32_t pc) {
++  free_stack(slot);  // From an earlier thread with its context here.
++  uint8_t *stack = mmap(0, HOST_STACK_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if (stack == MAP_FAILED) { perror("stop: a thread's stack"); exit(5); }
++  start_pc = pc;
++  slot->resume_pc = 0;
++  slot->stack = stack;
++  running = slot;
++  start_on_stack(stack + HOST_STACK_BYTES);
++}
++
+ #else
+ static void free_stack(Slot *slot) {
+   if (slot->stack && !stack_in_use(slot)) free(slot->stack);
+diff -ruN a/recomp/runtime/ui_canvas.c b/recomp/runtime/ui_canvas.c
+--- a/recomp/runtime/ui_canvas.c	2027-01-01 03:09:46.702998000 -0300
++++ b/recomp/runtime/ui_canvas.c	2027-01-01 03:09:46.725921600 -0300
+@@ -343,6 +343,71 @@
+   free(glyphs.cover);
+   return width / k;
+ }
++#elif defined(__ANDROID__)
++// Drawn by Android's own Canvas (port/letras.c).
++typedef struct { int width, height; uint8_t *cover; } Glyphs;
++uint8_t *letras_text(const char *text, int size, int kind, int pad, int *width, int *height);
++int letras_width(const char *text, int size, int kind);
++static int kind_of(const UiTextStyle *style) { return !!style->bold | !!style->condensed << 1 | !!style->plain << 2 | !!style->japanese << 3; }
++static Glyphs draw_glyphs(const char *text, const UiTextStyle *style, int pad) {
++  Glyphs out = {0};
++  out.cover = letras_text(text, (int)lrintf(style->size), kind_of(style), pad, &out.width, &out.height);
++  return out;
++}
++float ui_text_width(const char *text, const UiTextStyle *style) { return (float)letras_width(text, (int)lrintf(style->size), kind_of(style)); }
++
++float ui_text(UiCanvas *canvas, float x, float y, const char *text, const UiTextStyle *asked) {
++  float k = scale_of(canvas);
++  UiTextStyle scaled = *asked;
++  const UiTextStyle *style = &scaled;
++  scaled.size *= k, scaled.outline_width *= k, x *= k, y *= k;
++  int pad = (int)ceilf(style->outline ? style->outline_width : 0) + 1;
++  Glyphs glyphs = draw_glyphs(text, style, pad);
++  if (!glyphs.cover) return 0;
++  float width = (float)(glyphs.width - pad * 2);
++  float left = style->align == UI_ALIGN_CENTER ? x - width / 2 : style->align == UI_ALIGN_RIGHT ? x - width : x;
++  int origin_x = (int)lrintf(left) - pad, origin_y = (int)lrintf(y - (float)(glyphs.height - pad * 2) / 2) - pad;
++  if (style->outline) {
++    // The outline is the text grown by its width in every direction: each of its pixels spreads
++    // over a disc, a line of the disc at a time.
++    int reach = (int)ceilf(style->outline_width), wide_at[2 * 64 + 1];
++    if (reach > 64) reach = 64;
++    for (int dy = -reach; dy <= reach; dy++) {
++      int w = reach;
++      while (w >= 0 && (float)(w * w + dy * dy) > style->outline_width * style->outline_width + 0.5f) w--;
++      wide_at[dy + reach] = w;
++    }
++    uint8_t *grown = calloc(1, (size_t)glyphs.width * glyphs.height);
++    for (int gy = 0; grown && gy < glyphs.height; gy++) {
++      for (int gx = 0; gx < glyphs.width; gx++) {
++        const uint8_t from = glyphs.cover[gy * glyphs.width + gx];
++        if (!from) continue;
++        for (int dy = -reach; dy <= reach; dy++) {
++          const int w = wide_at[dy + reach], y_at = gy + dy;
++          if (w < 0 || y_at < 0 || y_at >= glyphs.height) continue;
++          const int first = gx - w < 0 ? 0 : gx - w, last = gx + w >= glyphs.width ? glyphs.width - 1 : gx + w;
++          uint8_t *line = grown + (size_t)y_at * glyphs.width;
++          for (int i = first; i <= last; i++) if (line[i] < from) line[i] = from;
++        }
++      }
++    }
++    for (int gy = 0; grown && gy < glyphs.height; gy++) {
++      for (int gx = 0; gx < glyphs.width; gx++) {
++        const int most = grown[gy * glyphs.width + gx];
++        if (most) blend(canvas, origin_x + gx, origin_y + gy, style->outline, (float)most / 255.0f);
++      }
++    }
++    free(grown);
++  }
++  for (int gy = 0; gy < glyphs.height; gy++) {
++    for (int gx = 0; gx < glyphs.width; gx++) {
++      int c = glyphs.cover[gy * glyphs.width + gx];
++      if (c) blend(canvas, origin_x + gx, origin_y + gy, style->color, (float)c / 255.0f);
++    }
++  }
++  free(glyphs.cover);
++  return width / k;
++}
+ #else
+ // Elsewhere there's no system text drawing to lean on yet, so the menu shows its shapes
+ // only, and says so once.
+diff -ruN a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
+--- a/recomp/runtime/video_menu.c	2027-01-01 03:09:46.747452600 -0300
++++ b/recomp/runtime/video_menu.c	2027-01-01 03:09:46.766475700 -0300
+@@ -15,6 +15,9 @@
+ #include "key_map.h"
+ #include "options_menu.h"
+ #include "options_state.h"
++#ifdef __ANDROID__
++#include "velocidad.h"
++#endif
+ #include "pad_icons.h"
+ #include "loading_screen.h"
+ #include "map_screens.h"
+@@ -29,6 +32,9 @@
+ 
+ pthread_mutex_t options_lock = PTHREAD_MUTEX_INITIALIZER;
+ OptionsState options_state = {.frame_rate = 30, .volume = 10, .music = 10, .effects = 10, .vsync = 1, .scale_denominator = 1, .icons = PAD_ICONS_XBOX,
++#ifdef __ANDROID__
++                              .touch = 1,
++#endif
+                               .battle_music = 1, .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
+ #define settings options_state
+ #define lock options_lock
+@@ -105,7 +111,11 @@
+ int video_settings_blur(void) { return settings.blur; }
+ 
+ // The ready-made graphics: everything that sets how the game looks, put into effect together.
++#ifdef __ANDROID__
++static const char *const preset_names[PRESETS] = {"personalizado", "wii", "equilibrado", "calidad"};
++#else
+ static const char *const preset_names[PRESETS] = {"personalizado", "wii", "ultra"};
++#endif
+ enum { LOOKS = sizeof(OptionsLooks) / sizeof(int) };
+ 
+ static OptionsLooks looks_now(void) {
+@@ -152,6 +162,16 @@
+   OptionsLooks looks = settings.own;
+   if (preset == PRESET_WII) {
+     looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 1, .scale_denominator = 1, .format = VIDEO_FORMAT_ORIGINAL, .brightness = 10, .contrast = 10, .saturation = 10};
++#ifdef __ANDROID__  // The frames a second stay the player's: they weigh the most on a phone.
++  } else if (preset != PRESET_CUSTOM) {
++    int best = preset == PRESET_ULTRA, quarters = 4;
++    looks.frame_rate = settings.frame_rate, looks.lines = 0, looks.textures = best ? 4 : 2, looks.shadows = best ? 3 : 2;
++    looks.smooth = looks.films = looks.blur = 1, looks.samples_alpha = looks.light = best;
++    looks.samples = !best ? 0 : gx_samples_most >= 4 ? 2 : gx_samples_most >= 2;
++    looks.scale_percent = best ? 100 : 75;
++    if (video_settings_drawn_height()) video_settings_scale_for(looks.scale_percent, video_settings_drawn_height(), &quarters);
++    looks.scale_numerator = quarters, looks.scale_denominator = 4;
++#endif
+   } else if (preset == PRESET_ULTRA) {  // The shape, colors and sharpness are taste rather than quality: they stay the player's.
+     looks.frame_rate = OPTIONS_MOST_FPS, looks.lines = 0, looks.textures = MOST_TEXTURES, looks.shadows = MOST_SHADOWS;
+     looks.smooth = looks.samples_alpha = looks.light = looks.blur = looks.films = 1;
+@@ -181,7 +201,16 @@
+     while (fgets(line, sizeof line, file)) {
+       int value;
+       // pantalla_completa isn't read: the game always starts over the whole screen.
+-      if (sscanf(line, "cuadros_por_segundo = %d", &value) == 1) settings.frame_rate = clamped(value, OPTIONS_LEAST_FPS, OPTIONS_MOST_FPS);
++      if (sscanf(line, "cuadros_por_segundo = %d", &value) == 1) 
++#ifdef __ANDROID__
++        settings.frame_rate = value > 30 ? 60 : 30;
++#else
++        settings.frame_rate = clamped(value, OPTIONS_LEAST_FPS, OPTIONS_MOST_FPS);
++#endif
++#ifdef __ANDROID__
++      else if (sscanf(line, "alto_rendimiento = %d", &value) == 1) velocidad_pedida = settings.speed = value != 0;
++      else if (sscanf(line, "botones_tactiles = %d", &value) == 1) settings.touch = clamped(value, 0, 2);
++#endif
+       else if (sscanf(line, "volumen = %d", &value) == 1) settings.volume = value < 0 ? 0 : value > 100 ? 10 : value / 10;
+       else if (sscanf(line, "sincronizacion_vertical = %d", &value) == 1) settings.vsync = value != 0;
+       else if (sscanf(line, "formato_de_imagen = %d", &value) == 1) settings.format = clamped(value, 0, VIDEO_FORMATS - 1);
+@@ -262,6 +291,9 @@
+   fprintf(file, "volumen_musica = %d\nvolumen_efectos = %d\ndesenfoque_mejorado = %d\nvoces = %s\nsubtitulos = %d\n", settings.music * 10,
+           settings.effects * 10, settings.blur, settings.japanese_voices ? "japones" : "ingles", !settings.no_subtitles);
+   fprintf(file, "antialiasing_msaa = %d\nantialiasing_transparencias = %d\nfiltro_gi_bicubico = %d\n", settings.samples ? 1 << settings.samples : 0, settings.samples_alpha, settings.light);
++#ifdef __ANDROID__
++  fprintf(file, "botones_tactiles = %d\nalto_rendimiento = %d\n", settings.touch, settings.speed);
++#endif
+   fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\n", settings.werehog, settings.films);
+   fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\nmusica_de_combate = %d\n", settings.headphones, settings.quick_ps2, settings.battle_music);
+   fprintf(file, "selector_partidas = %s\n", save_select_original ? "original" : "nuevo");

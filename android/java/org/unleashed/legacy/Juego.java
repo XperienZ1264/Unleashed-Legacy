@@ -1,0 +1,33 @@
+package org.unleashed.legacy;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.ViewGroup;
+import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
+
+public final class Juego extends SDLActivity {
+    // La ventana donde dibuja el juego, o null cuando Android la quita (glfw_sdl.c).
+    static native void ventana(Surface surface);
+    // Lo que tocan los dedos (tactil.c): botones por su numero en SDL, palancas de -1 a 1 y gatillos.
+    static native void toca(int botones, float izqX, float izqY, float derX, float derY, boolean lt, boolean rt);
+    // Si se muestran (1), cuanto (2 bits) y con que simbolos (3 bits).
+    static native int estado();
+
+    @Override protected String[] getLibraries() { return new String[] {"SDL3", "main"}; }
+
+    @Override protected SDLSurface createSDLSurface(Context context) { return new Pantalla(context); }
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        if (mLayout != null) mLayout.addView(new Botones(this), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private static final class Pantalla extends SDLSurface {
+        Pantalla(Context context) { super(context); }
+        @Override public void surfaceCreated(SurfaceHolder holder) { ventana(holder.getSurface()); super.surfaceCreated(holder); }
+        @Override public void surfaceDestroyed(SurfaceHolder holder) { ventana(null); super.surfaceDestroyed(holder); }
+    }
+}

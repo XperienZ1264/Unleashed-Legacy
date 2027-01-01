@@ -2,7 +2,7 @@
 
 # Unleashed Legacy
 
-An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windows 10 and 11.
+An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windows 10 and 11. There is also an [Android beta](#android-beta).
 
 > **Made with AI.** This port was made with artificial intelligence: the code, the documentation and this page were written by AI (Claude, by Anthropic). [XperienZ1264](https://github.com/XperienZ1264) had the idea, directs the port, decides what goes in it and tests it.
 
@@ -23,6 +23,17 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 
 It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free while installing. Windows may warn that the program is not signed. If Microsoft Visual C++ is missing, the installer downloads it from Microsoft.
 
+## Android beta
+
+One APK that asks for your disc image and builds the game on the phone. No computer is needed.
+
+1. Download `UnleashedLegacy-1.4.0-android-beta1.apk` from the [beta's page](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.4.0-android-beta1) and install it. Android warns that it doesn't come from a store.
+2. Open it and choose your disc image. Building the game took about 3 minutes on a Galaxy S26 Ultra; other phones will take longer.
+
+It needs Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the image. It has on-screen buttons and takes Bluetooth controllers. It starts at 30 fps; 60 is an option, and some stages may not hold it.
+
+**It has only been tried on a Galaxy S26 Ultra.** Reports from other phones are very welcome.
+
 ## Found a bug?
 
 You may run into errors. If you do, documenting them would be greatly appreciated, so they can be fixed later: [open an issue](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new) with a photo, a video or a description of what went wrong.
@@ -33,6 +44,7 @@ It helps to say:
 - What you were doing, and whether it happens every time.
 - Whether the save is *Original* or *Modern*, and at how many fps you play.
 - Your graphics card, and the newest file in the `logs` folder of the installed game.
+- On Android: your phone's model and its Android version.
 
 Please do not attach files from the game or its disc.
 
@@ -43,7 +55,7 @@ Please do not attach files from the game or its disc.
 
 ## Source code
 
-The port is built on [Wii Recomp](https://github.com/Zontex/wii-recomp) by Zontex, whose own guide is in [README.md](../README.md). `recomp/` holds the translator and the console, and `release/` the installer and what builds a release.
+The port is built on [Wii Recomp](https://github.com/Zontex/wii-recomp) by Zontex, whose own guide is in [README.md](../README.md). `recomp/` holds the translator and the console, `release/` the installer and what builds a release, and [`android/`](../android/README.md) the Android version.
 
 ## Licence
 

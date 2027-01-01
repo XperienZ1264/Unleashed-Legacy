@@ -65,3 +65,13 @@ The objects the Wii Shop Channel gives its pages (`wiiShop`, `wiiSound`) are use
 ## Surround sound for headphones
 
 `recomp/runtime/binaural.c` is written for this project, with no code or measured data from others. The head's formulas are from C. P. Brown and R. O. Duda, "A structural model for binaural sound synthesis" (1998), and R. S. Woodworth's for the time between the ears.
+
+## The Android version
+
+The APK carries programs by others, each with its licence in `assets/licencias`:
+
+- [Dolphin](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later), release 2612: its disc reader (`Source/Core/DiscIO` and the parts of `Common` and `Core/IOS` it needs), with the changes in `android/dolphin.patch`, and the libraries it uses: fmt, zstd, bzip2, liblzma, LZO, Mbed TLS and xxHash.
+- [Clang, LLVM and LLD](https://llvm.org) 19.1.7 (Apache-2.0 with LLVM exceptions).
+- [Python](https://www.python.org) 3.14.2 (PSF licence).
+- [SDL](https://libsdl.org) 3.4.16 (zlib licence).
+- shaderc, glslang and SPIRV-Tools, and the system headers and libraries of the Android NDK r28c.
