@@ -20,6 +20,27 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 
 Windows and Android are on the same page: **[Unleashed Legacy 1.5.0](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.5.0)**.
 
+## Requirements
+
+### Windows
+
+| | Minimum to run | Recommended for 60 fps at 1440p with high graphics |
+|---|---|---|
+| **System** | Windows 10 or 11 (64 bits) | The same |
+| **Processor** | With SSE4.2 (from about 2009 on) | Ryzen 5 3600, Core i5-10400 or better |
+| **Memory** | 8 GB | 16 GB |
+| **Graphics card** | With Vulkan 1.1 and a current driver | RTX 2060, RTX 3060 or similar |
+| **Video memory** | 1 GB, at the Wii's resolution | 4 GB or more |
+| **Disk** | 6.3 GB free while installing, about 4 GB after | The same, on an SSD |
+
+The recommended column and the video memory are **estimates** from measurements on one computer (Core i9-14900K, RTX 5080), not tests on those parts. The minimum is what the port needs to open: it doesn't promise full speed.
+
+**AMD and Intel graphics are not confirmed.** One laptop with Intel UHD graphics crashed, and the cause is not known yet. If you try one, [please say how it went](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new).
+
+### Android (beta)
+
+Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the disc image. A high-end phone is recommended: it has only been tried on a Galaxy S26 Ultra, where some stages don't hold 60 fps.
+
 ## Install on Windows
 
 1. Download `UnleashedLegacy-1.5.0-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
