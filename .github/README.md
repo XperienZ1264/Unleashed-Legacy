@@ -18,7 +18,7 @@ An unofficial, native PC port of the Wii version of *Sonic Unleashed*, for Windo
 
 ## Download
 
-Windows and Android are on the same page: **[Unleashed Legacy 1.6.0](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.6.0)**.
+Windows and Android are on the same page: **[Unleashed Legacy 1.6.1](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.6.1)**.
 
 ## Requirements
 
@@ -57,8 +57,10 @@ Where this comes from: we only have a Galaxy S26 Ultra to measure with. The rest
 
 ## Install on Windows
 
-1. Download `UnleashedLegacy-1.6.0-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
+1. Download `UnleashedLegacy-1.6.1-windows.zip` from the [releases](https://github.com/XperienZ1264/Unleashed-Legacy/releases) and extract all of it.
 2. Open `UnleashedLegacy.exe` and choose your disc image.
+
+To keep using the computer meanwhile, turn on **Light mode** on the page of the folder: it uses about half of the processor, and the installation may take longer.
 
 It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free while installing. Windows may warn that the program is not signed. If Microsoft Visual C++ is missing, the installer downloads it from Microsoft.
 
@@ -66,12 +68,12 @@ It needs Windows 10 or 11 (64 bits), a Vulkan graphics card and 6.3 GB free whil
 
 One APK that asks for your disc image and builds the game on the phone. No computer is needed.
 
-1. Download `UnleashedLegacy-1.6.0-android-beta5.1.apk` from the [same page](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.6.0) and install it. Android warns that it doesn't come from a store.
+1. Download `UnleashedLegacy-1.6.0-android-beta5.1.apk` from the [same page](https://github.com/XperienZ1264/Unleashed-Legacy/releases/tag/v1.6.1) and install it. Android warns that it doesn't come from a store.
 2. Open it and choose your disc image. Building the game took about 3 minutes on a Galaxy S26 Ultra; other phones will take longer.
 
 It needs Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the image. It has on-screen buttons, which you can move wherever you like (Options, Controls, *Move Buttons*), and takes Bluetooth controllers. It starts at 30 fps; 60 is an option, and some stages may not hold it.
 
-**We can only test it on a Galaxy S26 Ultra.** Reports from other phones are very welcome.
+**We have only tried it on a Galaxy S26 Ultra and a Galaxy S21 Ultra.** Reports from other phones are very welcome.
 
 ## Texture packs (Windows)
 
@@ -100,7 +102,7 @@ Please do not attach files from the game or its disc.
 ## Known limits
 
 - Only the USA disc, revision 0.
-- Version 1.6.0 has been tried on one computer, with an NVIDIA card. AMD cards are meant to work and have not been tried yet. Processors without AVX2 have their own build, which has had little testing.
+- Version 1.6.1 has been tried on one computer, with an NVIDIA card. AMD cards are meant to work and have not been tried yet. Processors without AVX2 have their own build, which has had little testing.
 
 ## Source code
 

@@ -1,10 +1,13 @@
-UNLEASHED LEGACY 1.6.0
+UNLEASHED LEGACY 1.6.1
 Unofficial PC port of the Wii version of Sonic Unleashed
 
 INSTALL
 1. Extract the whole ZIP to a folder.
 2. Open UnleashedLegacy.exe.
 3. Pick a language, add your Wii disc image and choose where to install.
+
+To keep using the computer meanwhile, turn on "Light mode" on the page of the folder: it uses about
+half of the processor, and the installation may take longer.
 
 You need a disc image dumped from your own copy of Sonic Unleashed for Wii, USA version (RSVE8P,
 revision 0), as ISO, RVZ, WBFS, WIA, GCZ or CISO. Nothing else: the installer carries everything

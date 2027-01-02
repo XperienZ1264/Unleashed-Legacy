@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 CLANG = "C:/msys64/clang64/bin/clang.exe"
 CSC = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 # Nothing that comes out of a disc may be in a release.

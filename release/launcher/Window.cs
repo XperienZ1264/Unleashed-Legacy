@@ -21,8 +21,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Unleashed Legacy")]
 [assembly: AssemblyProduct("Unleashed Legacy")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyFileVersion("1.6.1.0")]
 
 // The planet beside the text: day on one side and night on the other, broken in pieces.
 sealed class Planet
@@ -145,6 +145,7 @@ sealed class InstallerWindow : Form
     bool playing;
     uint padBefore;
     public string InstalledAt;
+    public bool Light { set { installer.Light = value; } }
     readonly Music music;
     static readonly RectangleF MusicAt = new RectangleF(56, High - 33, 240, 32);
     bool overMusic;
@@ -219,7 +220,8 @@ sealed class InstallerWindow : Form
                 Add(T("next"), 960, row, 210, high, sourceState != "good", delegate { Go(Page.Place); });
                 break;
             case Page.Place:
-                Add(T("change"), 740, 536, 285, high, false, PickTarget);
+                Add(T("change"), 590, 536, 285, high, false, PickTarget);
+                Add(T(installer.Light ? "light_on" : "light_off"), 885, 536, 285, high, false, delegate { installer.Light = !installer.Light; Relay(); });
                 Add(T("back"), 590, row, 210, high, false, delegate { Go(Page.Select); });
                 Add(T("install"), 960, row, 210, high, targetState != null, Install);
                 break;
@@ -526,8 +528,9 @@ sealed class InstallerWindow : Form
                 break;
             case Page.Place:
                 Write(g, T("place"), body, ink, text, StringAlignment.Near, StringAlignment.Near);
-                Slot(g, 372, T("folder"), target, targetState == null ? "" : T(targetState), Bad, turn, now);
-                WriteFitted(g, string.Format(T("space"), (Installer.NeededBytes / 1e9).ToString("0.0"), (Installer.FreeBytes(target) / 1e9).ToString("0.0")), "Segoe UI", 18, FontStyle.Regular, Fade(Dim, turn), new RectangleF(592, 488, 580, 30), StringAlignment.Near);
+                Slot(g, 312, T("folder"), target, targetState == null ? "" : T(targetState), Bad, turn, now);
+                WriteFitted(g, string.Format(T("space"), (Installer.NeededBytes / 1e9).ToString("0.0"), (Installer.FreeBytes(target) / 1e9).ToString("0.0")), "Segoe UI", 18, FontStyle.Regular, Fade(Dim, turn), new RectangleF(592, 420, 580, 28), StringAlignment.Near);
+                Write(g, T(installer.Light ? "light_is" : "light_isnt"), Letter("Segoe UI", 18, FontStyle.Regular), Fade(installer.Light ? Gold : Dim, turn), new RectangleF(590, 454, 582, 78), StringAlignment.Near, StringAlignment.Center);
                 break;
             case Page.Working: DrawWork(g, now, step, turn, body); break;
             case Page.Done:
@@ -601,7 +604,7 @@ sealed class InstallerWindow : Form
         TimeSpan spent = TimeSpan.FromSeconds(now - workSince);
         Write(g, (int)(shownProgress * 100 + 0.5f) + " %", Letter("Segoe UI Black", 30, FontStyle.Italic), Fade(Ink, turn), new RectangleF(592, 392, 300, 44), StringAlignment.Near, StringAlignment.Center);
         Write(g, (int)spent.TotalMinutes + ":" + spent.Seconds.ToString("00"), Letter("Segoe UI Semibold", 22, FontStyle.Regular), Fade(Dim, turn), new RectangleF(870, 392, 300, 44), StringAlignment.Far, StringAlignment.Center);
-        Write(g, T("step_wait"), Letter("Segoe UI", 18, FontStyle.Regular), Fade(Dim, turn), new RectangleF(590, 494, 582, 60), StringAlignment.Near, StringAlignment.Near);
+        Write(g, T(installer.Light ? "step_wait_light" : "step_wait"), Letter("Segoe UI", 18, FontStyle.Regular), Fade(Dim, turn), new RectangleF(590, 494, 582, 60), StringAlignment.Near, StringAlignment.Near);
     }
     void DrawKey(Graphics g, Key key, bool on, float step, float turn, double now)
     {
@@ -691,13 +694,14 @@ static class Program
         if (first == "--silent" && words.Length >= 3)
         {
             var installer = new Installer(kit);
+            if (words.Length > 4) installer.Light = words[4] == "light";
             string wrong = Installer.CheckComputer() ?? installer.Examine(words[1]) ?? Installer.CheckFolder(words[2]);
             if (wrong != null) { Words.Current = "en"; Console.Error.WriteLine(Words.Say(wrong)); return 2; }
             try { installer.Run(words[1], words[2], words.Length > 3 ? words[3] : "en"); return 0; } catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
         }
         if (first == "--page" && words.Length >= 3)
         {
-            using (var window = new InstallerWindow(kit)) { if (words.Length > 3) Words.Current = words[3]; window.Snapshot(int.Parse(words[1]), words[2]); }
+            using (var window = new InstallerWindow(kit)) { if (words.Length > 3) Words.Current = words[3]; if (words.Length > 4) window.Light = words[4] == "light"; window.Snapshot(int.Parse(words[1]), words[2]); }
             return 0;
         }
         bool given = first != "" && !first.StartsWith("--") && (File.Exists(first) || Directory.Exists(first));

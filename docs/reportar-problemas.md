@@ -47,7 +47,7 @@ Los registros están en la carpeta `logs`, dentro de la carpeta donde instalaste
 ## Qué escribir
 
 ```text
-Versión: (por ejemplo, 1.6.0 de Windows, o beta 5.1 de Android)
+Versión: (por ejemplo, 1.6.1 de Windows, o beta 5.1 de Android)
 Equipo: (modelo del celular, o procesador, memoria, tarjeta gráfica y versión del controlador)
 Dónde pasa: (fase, jefe, pueblo o menú)
 Qué estaba haciendo:

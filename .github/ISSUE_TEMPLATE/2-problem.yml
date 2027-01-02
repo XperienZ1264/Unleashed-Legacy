@@ -28,7 +28,7 @@ body:
     id: version
     attributes:
       label: 'Version'
-      placeholder: '1.6.0 for Windows, or Android beta 5.1'
+      placeholder: '1.6.1 for Windows, or Android beta 5.1'
     validations:
       required: true
   - type: dropdown

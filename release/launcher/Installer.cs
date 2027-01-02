@@ -41,7 +41,7 @@ static class Jobs
 
 public sealed class Installer
 {
-    public const string Version = "1.6.0", GameId = "RSVE8P", TitleKey = "00010000-52535645";
+    public const string Version = "1.6.1", GameId = "RSVE8P", TitleKey = "00010000-52535645";
     // The three files that hold the game's code, as they are on the disc the port was made for.
     static readonly string[,] Known =
     {
@@ -56,6 +56,8 @@ public sealed class Installer
     public volatile string Step = "";     // A key of Words.
     public double Progress;               // 0 to 1.
     public volatile bool Cancelled;
+    // Half of the processor, and only what nothing else asks for: slower, with the computer free for other things.
+    public volatile bool Light = Environment.ProcessorCount <= 4;
     public string LogPath = "";
     Process running;
     StreamWriter log;
@@ -190,7 +192,7 @@ public sealed class Installer
         try
         {
             Say("Unleashed Legacy " + Version + " -> " + target);
-            Say(Computer());
+            Say(Computer() + (Light ? ", light mode" : ""));
             if (GameRunning(target)) throw new InstallError("game_open", "the game is open in this folder");
             Erase(work);
             string disc = Path.Combine(work, "disc");
@@ -423,11 +425,11 @@ public sealed class Installer
     }
 
     // As many compilers at once as the processor and the memory take: each uses up to 400 MB.
-    static int Compilers()
+    int Compilers()
     {
         var memory = new MemoryStatus { Length = 64 };
         long free = GlobalMemoryStatusEx(ref memory) ? (long)memory.FreePhysical : 4L << 30;
-        return Math.Max(1, (int)Math.Min(Environment.ProcessorCount, free / (400L << 20)));
+        return Math.Max(1, (int)Math.Min(Light ? Environment.ProcessorCount / 2 : Environment.ProcessorCount, free / (400L << 20)));
     }
 
     ProcessStartInfo Info(string program, string arguments, string folder)
@@ -472,7 +474,7 @@ public sealed class Installer
             process.Start();
             Jobs.Add(process);
             lock (gate) running = process;
-            try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            try { process.PriorityClass = Light ? ProcessPriorityClass.Idle : ProcessPriorityClass.BelowNormal; } catch { }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             process.WaitForExit();
