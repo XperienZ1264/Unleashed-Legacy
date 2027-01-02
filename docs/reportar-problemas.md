@@ -5,8 +5,10 @@
 Si algo falla, tu reporte es lo que nos permite arreglarlo. Hace falta una cuenta gratuita de GitHub, y puedes escribir en español o en inglés.
 
 1. Consigue los registros: mira [Android](#android) o [Windows](#windows).
-2. Abre un [reporte nuevo](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new). Haz uno por cada problema.
-3. Copia [este texto](#qué-escribir), complétalo y arrastra los archivos a la página.
+2. Abre un [reporte nuevo](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new/choose). Haz uno por cada problema.
+3. Elige el formulario en tu idioma, complétalo y arrastra los archivos ahí. Si prefieres un reporte en blanco, copia [este texto](#qué-escribir).
+
+Mira también los [requisitos](requisitos.md): por debajo del mínimo, el juego puede no abrir o ir lento. Los reportes de esos equipos también ayudan.
 
 **Los reportes son públicos.** Nada se envía solo: tú eliges qué adjuntar. Revisa antes los archivos, y no adjuntes el juego, su imagen de disco, tu juego instalado ni tus partidas.
 

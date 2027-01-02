@@ -35,11 +35,25 @@ Windows and Android are on the same page: **[Unleashed Legacy 1.5.0](https://git
 
 The recommended column and the video memory are **estimates** from measurements on one computer (Core i9-14900K, RTX 5080), not tests on those parts. The minimum is what the port needs to open: it doesn't promise full speed.
 
-**AMD and Intel graphics are not confirmed.** One laptop with Intel UHD graphics crashed, and the cause is not known yet. If you try one, [please say how it went](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new).
+**AMD and Intel graphics are not confirmed.** One laptop with Intel UHD graphics crashed, and the cause is not known yet. If you try one, [please say how it went](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new/choose).
 
 ### Android (beta)
 
-Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the disc image. A high-end phone is recommended: it has only been tried on a Galaxy S26 Ultra, where some stages don't hold 60 fps.
+| | Minimum | Recommended for 30 fps | For 60 fps |
+|---|---|---|---|
+| **System** | Android 12, 64-bit ARM | The same | The same |
+| **Processor** | Helio G200 or similar | Snapdragon 695 or better* | A recent high-end one |
+| **Graphics** | Vulkan 1.1 | Vulkan 1.1, Adreno 619 or better* | A recent high-end one |
+| **Memory** | 6 GB* | 8 GB* | 8 GB or more* |
+| **Storage** | 4.4 GB free, besides the disc image | The same | The same |
+| **Graphics preset** | *Lowest* | *Wii* | *Balanced*, with original shadows |
+| **What to expect** | Playable, with drops below 30 fps | 30 fps* | 60 fps, and some places may not hold it |
+
+\* **Estimates**, not measurements. The system, Vulkan 1.1 and the storage are what the app needs to install.
+
+Where this comes from: we only have a Galaxy S26 Ultra to measure with. The rest is what players told us. A Helio G200 phone with 8 GB is playable but doesn't hold 30 fps, and two phones with an Adreno 619 run the game, with no speed figures yet. A phone with a Snapdragon 680 and 4 GB installed the game, but it closed when loading the first stage, and we don't know yet whether that is fixed.
+
+**En español: [Requisitos](../docs/requisitos.md)**, de Windows y Android.
 
 ## Install on Windows
 
@@ -57,11 +71,11 @@ One APK that asks for your disc image and builds the game on the phone. No compu
 
 It needs Android 12 or later, a 64-bit ARM phone with Vulkan 1.1 and about 4.4 GB free, besides the image. It has on-screen buttons, which you can move wherever you like (Options, Controls, *Move Buttons*), and takes Bluetooth controllers. It starts at 30 fps; 60 is an option, and some stages may not hold it.
 
-**It has only been tried on a Galaxy S26 Ultra.** Reports from other phones are very welcome.
+**We can only test it on a Galaxy S26 Ultra.** Reports from other phones are very welcome.
 
 ## Found a bug?
 
-You may run into errors. If you do, documenting them would be greatly appreciated, so they can be fixed later: [open an issue](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new) with a photo, a video or a description of what went wrong.
+You may run into errors. If you do, documenting them would be greatly appreciated, so they can be fixed later: [open an issue](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new/choose) with a photo, a video or a description of what went wrong.
 
 It helps to say:
 

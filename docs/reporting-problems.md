@@ -5,8 +5,10 @@
 If something fails, your report is what lets us fix it. You need a free GitHub account, and you can write in English or Spanish.
 
 1. Get the logs: see [Android](#android) or [Windows](#windows).
-2. Open a [new issue](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new). Use one issue for each problem.
-3. Copy [this text](#what-to-write), fill it in and drag the files onto the page.
+2. Open a [new issue](https://github.com/XperienZ1264/Unleashed-Legacy/issues/new/choose). Use one issue for each problem.
+3. Choose the form in your language, fill it in and drag the files onto it. If you prefer a blank issue, copy [this text](#what-to-write).
+
+Check the [requirements](../.github/README.md#requirements) too: below the minimum, the game may not open or may run slowly. Reports from those devices still help.
 
 **Issues are public.** Nothing is sent by itself: you choose what to attach. Look at the files first, and do not attach the game, its disc image, your installed game or your saves.
 

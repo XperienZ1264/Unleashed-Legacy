@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 'Cómo conseguir los registros (español)'
+    url: https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/docs/reportar-problemas.md
+    about: 'Paso a paso, en Android y Windows.'
+  - name: 'How to get the logs (English)'
+    url: https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/docs/reporting-problems.md
+    about: 'Step by step, on Android and Windows.'

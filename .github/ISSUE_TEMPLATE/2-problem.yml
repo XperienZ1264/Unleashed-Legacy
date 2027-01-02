@@ -1,0 +1,95 @@
+name: 'Report a problem (English)'
+description: 'Something closes, looks wrong, runs slowly or does not install, on Windows or Android.'
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping. **This report is public:** do not attach the game, its disc image or your saves.
+
+        [How to get the logs, step by step](https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/docs/reporting-problems.md)
+
+        | | Minimum | Recommended |
+        |---|---|---|
+        | **Windows** | Windows 10 or 11 (64 bits), a processor with SSE4.2, 8 GB, Vulkan 1.1 with 1 GB of video memory, 6.3 GB free | Ryzen 5 3600 or Core i5-10400, 16 GB, RTX 2060 or RTX 3060 with 4 GB or more, SSD (60 fps at 1440p, estimated) |
+        | **Android** | Android 12, 64-bit ARM, Vulkan 1.1, Helio G200 or similar, 6 GB (estimated), 4.4 GB free besides the disc | Snapdragon 695 or better, 8 GB (30 fps, estimated) |
+
+        Is your device below that? You can still report. [Full requirements](https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/.github/README.md#requirements)
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 'Where do you play?'
+      options:
+        - 'Windows'
+        - 'Android'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 'Version'
+      placeholder: '1.5.0 for Windows, or Android beta 5'
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 'What is wrong?'
+      options:
+        - 'The game closes or does not open'
+        - 'It looks wrong'
+        - 'It runs slowly or stutters'
+        - 'It sounds wrong'
+        - 'The controls fail'
+        - 'It does not install, or does not accept the disc'
+        - 'Something else'
+    validations:
+      required: true
+  - type: textarea
+    id: device
+    attributes:
+      label: 'Device'
+      description: 'Android: phone model and memory. Windows: processor, memory, graphics card and its driver version.'
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 'What happened, and what you were doing'
+      description: 'Also say in which stage, boss, town or menu.'
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: 'Does it happen every time?'
+      options:
+        - 'Every time'
+        - 'Sometimes'
+        - 'It happened once'
+    validations:
+      required: true
+  - type: dropdown
+    id: save
+    attributes:
+      label: 'Kind of save'
+      options:
+        - 'Original'
+        - 'Modern'
+        - 'I don''t know, or I didn''t get to play'
+    validations:
+      required: false
+  - type: input
+    id: settings
+    attributes:
+      label: 'FPS, graphics preset and controller'
+      placeholder: '30 fps, Lowest, on-screen buttons'
+    validations:
+      required: false
+  - type: textarea
+    id: files
+    attributes:
+      label: 'Logs, screenshots or video'
+      description: 'Drag the files here. Android: the .zip in Download/Unleashed Legacy. Windows: the newest file in the logs folder; the install log may show your user name.'
+    validations:
+      required: false

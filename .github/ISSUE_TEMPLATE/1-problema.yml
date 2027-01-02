@@ -1,0 +1,95 @@
+name: 'Reportar un problema (español)'
+description: 'Algo se cierra, se ve mal, va lento o no se instala, en Windows o Android.'
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por ayudar. **Este reporte es público:** no adjuntes el juego, su imagen de disco ni tus partidas.
+
+        [Cómo conseguir los registros, paso a paso](https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/docs/reportar-problemas.md)
+
+        | | Mínimo | Recomendado |
+        |---|---|---|
+        | **Windows** | Windows 10 u 11 (64 bits), procesador con SSE4.2, 8 GB, Vulkan 1.1 con 1 GB de video, 6,3 GB libres | Ryzen 5 3600 o Core i5-10400, 16 GB, RTX 2060 o RTX 3060 con 4 GB o más, SSD (60 FPS a 1440p, estimado) |
+        | **Android** | Android 12, ARM de 64 bits, Vulkan 1.1, Helio G200 o similar, 6 GB (estimado), 4,4 GB libres además del disco | Snapdragon 695 o mejor, 8 GB (30 FPS, estimado) |
+
+        ¿Tu equipo está por debajo? Puedes reportar igual. [Requisitos completos](https://github.com/XperienZ1264/Unleashed-Legacy/blob/main/docs/requisitos.md)
+  - type: dropdown
+    id: platform
+    attributes:
+      label: '¿Dónde juegas?'
+      options:
+        - 'Windows'
+        - 'Android'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 'Versión'
+      placeholder: '1.5.0 de Windows, o beta 5 de Android'
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: '¿Qué pasa?'
+      options:
+        - 'El juego se cierra o no abre'
+        - 'Se ve mal'
+        - 'Va lento o a tirones'
+        - 'Suena mal'
+        - 'Fallan los controles'
+        - 'No se instala o no acepta el disco'
+        - 'Otra cosa'
+    validations:
+      required: true
+  - type: textarea
+    id: device
+    attributes:
+      label: 'Equipo'
+      description: 'Android: modelo del celular y memoria. Windows: procesador, memoria, tarjeta gráfica y versión de su controlador.'
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 'Qué pasó y qué estabas haciendo'
+      description: 'Di también en qué fase, jefe, pueblo o menú.'
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: '¿Pasa siempre?'
+      options:
+        - 'Siempre'
+        - 'A veces'
+        - 'Pasó una sola vez'
+    validations:
+      required: true
+  - type: dropdown
+    id: save
+    attributes:
+      label: 'Tipo de partida'
+      options:
+        - 'Original'
+        - 'Moderno'
+        - 'No lo sé o no llegué a jugar'
+    validations:
+      required: false
+  - type: input
+    id: settings
+    attributes:
+      label: 'FPS, gráficos predeterminados y control'
+      placeholder: '30 FPS, Mínimo, botones táctiles'
+    validations:
+      required: false
+  - type: textarea
+    id: files
+    attributes:
+      label: 'Registros, capturas o video'
+      description: 'Arrastra los archivos aquí. Android: el .zip de Descargas/Unleashed Legacy. Windows: el archivo más nuevo de la carpeta logs; el de instalación puede mostrar tu nombre de usuario.'
+    validations:
+      required: false
