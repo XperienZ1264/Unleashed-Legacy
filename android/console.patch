@@ -98,6 +98,21 @@ index 3af9a18..a7cfdd4 100644
    guest_memory_reserve();
    page_size = (uintptr_t)sysconf(_SC_PAGESIZE);
    log_faults = getenv("WII_RECOMP_GUARD_LOG") != 0;
+diff --git a/recomp/runtime/gx_backend.h b/recomp/runtime/gx_backend.h
+index 5711b8b..e03a1b9 100644
+--- a/recomp/runtime/gx_backend.h
++++ b/recomp/runtime/gx_backend.h
+@@ -42,6 +42,10 @@ typedef struct {
+   uint8_t cull;
+ } GxRenderState;
+ 
++// Set where a shader has one output alone, as on many phones. Its alpha can't both blend and be
++// stored, so a draw that needs two is made in two parts (vk_state_parts).
++extern int gx_one_output;
++
+ // Depth runs from depth_near, for the chip's z of -w, to depth_far, for 0, within 0 to 1.
+ typedef struct { float x, y, width, height, depth_near, depth_far; } GxViewport;
+ typedef struct { int x, y, width, height; } GxRectangle;
 diff --git a/recomp/runtime/gx_fifo.c b/recomp/runtime/gx_fifo.c
 index 66ed782..3d42960 100644
 --- a/recomp/runtime/gx_fifo.c
@@ -195,11 +210,60 @@ index 66ed782..3d42960 100644
  static void feed_stream(uint32_t value, int bytes) {
    if (gx_efb_pokes_waiting) gx_efb_send_pokes();
    if (burst_used + (uint32_t)bytes <= BURST_BYTES) {  // As it nearly always does: the value whole, high byte first.
+diff --git a/recomp/runtime/gx_tev.c b/recomp/runtime/gx_tev.c
+index e57083c..185b08e 100644
+--- a/recomp/runtime/gx_tev.c
++++ b/recomp/runtime/gx_tev.c
+@@ -824,7 +824,7 @@ void gx_tev_write_shader(const TevKey *key, int bounding_box, ShaderText *text)
+   }
+   // Blending reads the stages' alpha, kept apart from the alpha that gets stored.
+   gx_text_add(text, "  blend_alpha = result;\n");
+-  if (key->constant_alpha) gx_text_add(text, "  result.a = alpha_settings.z;\n");
++  if (key->constant_alpha) gx_text_add(text, gx_one_output ? "  if (blends_by_alpha == 0) result.a = alpha_settings.z;\n" : "  result.a = alpha_settings.z;\n");
+   if (key->depth_mode) add_depth(text, key);
+   if (key->fog_type) add_fog(text, key);
+   // After fog, and leaving a constant output alpha alone, as in Dolphin.
 diff --git a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
-index fb102ce..eba4bcb 100644
+index fb102ce..ae90c79 100644
 --- a/recomp/runtime/gx_vulkan.c
 +++ b/recomp/runtime/gx_vulkan.c
-@@ -156,6 +156,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
+@@ -115,7 +115,7 @@ static GxShader shader_in_use, clear_shader;
+ static GxRenderState state_in_use;
+ static VkViewport viewport_wanted, viewport_set;
+ static VkRect2D scissor_wanted, scissor_set;
+-static VkPipeline pipeline_set;
++static VkPipeline pipeline_set, pipeline_before;  // The last is for a draw's first part, if it has two (vk_state_parts).
+ static GxTexture *blank_texture;
+ static Binding bindings[MAX_TEXTURE_MAPS];
+ static VkDescriptorImageInfo maps_set[MAX_TEXTURE_MAPS];
+@@ -130,6 +130,15 @@ static VkBuffer index_buffer_bound, vertex_buffer_bound;
+ // in the order and with the turn each strip's would have, and drawn once. Anything else
+ // recorded first sends the strips gathered so far.
+ static struct { int open; int32_t first, next; VkDeviceSize index_at; uint32_t indices; } run;
++// A draw is recorded once for each of its parts, and the pipeline set is its last one's.
++static int begin_parts(VkCommandBuffer commands) {
++  if (pipeline_before) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_before);
++  return pipeline_before != VK_NULL_HANDLE;
++}
++static int next_part(VkCommandBuffer commands, int part) {
++  if (part) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_set);
++  return part - 1;
++}
+ static void flush_run(void) {
+   if (!run.open) return;
+   run.open = 0;
+@@ -138,7 +147,9 @@ static void flush_run(void) {
+     vkCmdBindIndexBuffer(commands, vk.frame->indices.buffer, 0, VK_INDEX_TYPE_UINT16);
+     index_buffer_bound = vk.frame->indices.buffer;
+   }
+-  vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
++  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
++    vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
++  }
+ }
+ // Space in one of this frame's rings, which grows when it's full. -1 once it can't.
+ static VkDeviceSize take_room(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment) {
+@@ -156,6 +167,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
  static uint32_t block_bytes[GX_CONSTANT_BLOCKS], block_offsets[GX_CONSTANT_BLOCKS];
  static unsigned blocks_waiting;
  
@@ -212,7 +276,7 @@ index fb102ce..eba4bcb 100644
  static void window_prepare(void) { glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); }
  
  static void window_ready(struct GLFWwindow *window) { vk_create_instance_and_surface(window); }
-@@ -273,7 +279,14 @@ static void create_render_passes(VkRenderPass *passes, VkFormat format, int coun
+@@ -273,7 +290,14 @@ static void create_render_passes(VkRenderPass *passes, VkFormat format, int coun
    };
    VkAttachmentReference color = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, depth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
    VkSubpassDescription subpass = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthStencilAttachment = &depth};
@@ -228,7 +292,7 @@ index fb102ce..eba4bcb 100644
    for (int kind = 0; kind < 8; kind++) {
      attachments[1].storeOp = kind & DROPS_DEPTH ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
      attachments[0].loadOp = kind & CLEARS_COLOR ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-@@ -797,18 +810,40 @@ static VkRect2D rectangle_union(const VkRect2D *a, const VkRect2D *b) {
+@@ -797,18 +821,40 @@ static VkRect2D rectangle_union(const VkRect2D *a, const VkRect2D *b) {
  // A tile-based chip loads and stores everything in a pass's area, so a pass covers only
  // what it draws. It starts with the first draw's rectangle, and a later draw outside
  // that reopens it wider, which keeps every pixel but costs one more pass.
@@ -272,7 +336,7 @@ index fb102ce..eba4bcb 100644
    if (pass_open) {
      // Below the picture is apart from it, and joining them would reload the whole picture.
      int apart = area->offset.y >= (int64_t)pass_area.offset.y + pass_area.extent.height;
-@@ -819,7 +854,7 @@ static void begin_pass(const VkRect2D *area) {
+@@ -819,7 +865,7 @@ static void begin_pass(const VkRect2D *area) {
    pass_opening(0, &wanted);
    int depthless = depthless_pass_wanted(), learned = depthless ? CLEARS_DEPTH | DROPS_DEPTH : pass_kind_learned();
    // Whatever the picture held here is about to be drawn over, so it needn't be loaded.
@@ -281,7 +345,7 @@ index fb102ce..eba4bcb 100644
    VkClearValue values[2] = {{.color = {{0, 0, 0, 0}}}, {.depthStencil = {depthless ? 1.0f : depth_use.clear_depth, 0}}};
    VkRenderPassBeginInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = render_passes[learned], .framebuffer = framebuffer_for(0, depthless),
                                  .renderArea = wanted, .clearValueCount = 2, .pClearValues = values};
-@@ -830,6 +865,12 @@ static void begin_pass(const VkRect2D *area) {
+@@ -830,6 +876,12 @@ static void begin_pass(const VkRect2D *area) {
    pass_open = 1;
    pass_area = wanted;
    gx_stats.passes++;
@@ -294,7 +358,67 @@ index fb102ce..eba4bcb 100644
  }
  
  // Sends the pass so far to the card without waiting, and goes on in the next set of
-@@ -1930,7 +1971,7 @@ static void to_display(uint32_t image) {
+@@ -1116,11 +1168,20 @@ static int place_constants(VkCommandBuffer commands) {
+   return 1;
+ }
+ 
+-static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) {
+-  if (pipeline == pipeline_set) return;
++static void set_pipelines(VkCommandBuffer commands, VkPipeline before, VkPipeline pipeline) {
++  if (pipeline == pipeline_set && before == pipeline_before) return;
+   flush_run();
+-  vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++  if (pipeline != pipeline_set) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+   pipeline_set = pipeline;
++  pipeline_before = before;
++}
++static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) { set_pipelines(commands, VK_NULL_HANDLE, pipeline); }
++static void set_draw_pipeline(VkCommandBuffer commands, int shadow) {
++  enum { CONSTANT_ALPHA = 0x42 };
++  GxRenderState parts[2];
++  const int count = vk_state_parts(&state_in_use, gx.bp[CONSTANT_ALPHA] & 255, parts);
++  VkPipeline before = count > 1 ? vk_pipeline_find(shader_in_use, &parts[0], shadow) : VK_NULL_HANDLE;
++  set_pipelines(commands, before, vk_pipeline_find(shader_in_use, &parts[count - 1], shadow));
+ }
+ 
+ static void set_viewport_and_scissor(VkCommandBuffer commands, const VkViewport *viewport_now, const VkRect2D *scissor_now) {
+@@ -1476,7 +1537,7 @@ static void draw(int primitive, int count) {
+   begin_pass(&area);
+   next_work_uses_depth = next_work_covers = 0;
+   if (state_in_use.depth_test_on || state_in_use.depth_write) depth_touched(depth_use.number);
+-  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 0));
++  set_draw_pipeline(commands, 0);
+   set_viewport_and_scissor(commands, &viewport_wanted, &area);
+   bind_maps(commands);
+   if (box.set && !box.bound) {
+@@ -1503,18 +1564,20 @@ static void draw(int primitive, int count) {
+ static void record_shape(VkCommandBuffer commands, int primitive, int32_t first, int count) {
+   flush_run();
+   if (primitive == PRIM_TRIANGLES) {
+-    vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
++    for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
+     return;
+   }
+   if (index_buffer_bound != shape_indices.buffer) {
+     vkCmdBindIndexBuffer(commands, shape_indices.buffer, 0, VK_INDEX_TYPE_UINT16);
+     index_buffer_bound = shape_indices.buffer;
+   }
+-  if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
+-    uint32_t triangles = (uint32_t)(count - 2);
+-    vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
+-  } else {
+-    vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
++  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
++    if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
++      uint32_t triangles = (uint32_t)(count - 2);
++      vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
++    } else {
++      vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
++    }
+   }
+ }
+ 
+@@ -1930,7 +1993,7 @@ static void to_display(uint32_t image) {
    TIMELINE_BEGIN("to the display");
    VkResult presented = vkQueuePresentKHR(vk.queue, &info);
    TIMELINE_END("to the display");
@@ -303,7 +427,7 @@ index fb102ce..eba4bcb 100644
  }
  
  static void show_between(uint64_t when) {
-@@ -2102,6 +2143,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
+@@ -2102,6 +2165,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
  }
  
  static void present(const GxRectangle *from) {
@@ -314,7 +438,7 @@ index fb102ce..eba4bcb 100644
    closeup_give_up("the picture was shown");
    // Until the window appears (window.c), pictures only count their draws and aren't shown:
    // the window is hidden, and showing them would hold the game to the display's pace.
-@@ -2169,7 +2214,7 @@ static void present(const GxRectangle *from) {
+@@ -2169,7 +2236,7 @@ static void present(const GxRectangle *from) {
    VkResult acquired = vk.swapchain && !unshown ? vkAcquireNextImageKHR(vk.device, vk.swapchain, ACQUIRE_TIMEOUT_NS, frame->image_ready, VK_NULL_HANDLE, &image_index) : VK_NOT_READY;
    TIMELINE_END("window picture");
    int showing = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
@@ -323,8 +447,29 @@ index fb102ce..eba4bcb 100644
    if (showing) {
      vk_window_test_stall(frame->draw);
      blit_to_window(frame->draw, image_index, from);
+@@ -2787,7 +2854,7 @@ static int closeup_draw(int primitive, int count) {
+   VkViewport seen = {viewport_given.x * times, (viewport_given.y + viewport_given.height) * times, viewport_given.width * times, -viewport_given.height * times,
+                      viewport_given.depth_near, viewport_given.depth_far};
+   VkRect2D whole = {{0, 0}, {(uint32_t)closeup.size, (uint32_t)closeup.size}};
+-  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 1));
++  set_draw_pipeline(commands, 1);
+   set_viewport_and_scissor(commands, &seen, &whole);
+   bind_maps(commands);
+   if (box.set && !box.bound) {
+diff --git a/recomp/runtime/gx_vulkan.h b/recomp/runtime/gx_vulkan.h
+index 2493ab3..48cb6ce 100644
+--- a/recomp/runtime/gx_vulkan.h
++++ b/recomp/runtime/gx_vulkan.h
+@@ -174,6 +174,7 @@ typedef struct { uint8_t from, words; } VkVertexRun;
+ typedef struct { uint32_t stride, run_count; VkVertexRun runs[MOST_VERTEX_RUNS]; } VkVertexPacking;
+ const VkVertexPacking *vk_shader_packing(GxShader shader);
+ // For the picture, or with `shadow` for a shadow drawn apart (vk.shadow_pass).
++int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]);
+ VkPipeline vk_pipeline_find(GxShader shader, const GxRenderState *state, int shadow);
+ void vk_pipelines_resample(void);  // After vk.samples or vk.samples_alpha changed, with the card idle.
+ void vk_stages_prepare(int count, const int *kinds, const char *const *texts);  // On every core.
 diff --git a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
-index 119cd95..368cc68 100644
+index 119cd95..ff9fcfb 100644
 --- a/recomp/runtime/gx_vulkan_device.c
 +++ b/recomp/runtime/gx_vulkan_device.c
 @@ -4,6 +4,9 @@
@@ -346,6 +491,21 @@ index 119cd95..368cc68 100644
    if (best == 2) fprintf(stderr, "vulkan: only Microsoft's Vulkan through Direct3D 12 is here, which may stop in the first stage: install the graphics card's own driver\n");
  }
  
+@@ -203,11 +208,11 @@ void vk_create_device(void) {
+   }
+   VkPhysicalDeviceFeatures available, wanted = {0};
+   vkGetPhysicalDeviceFeatures(vk.physical, &available);
+-  // Blending reads a second shader output. Without it, a constant output alpha also
+-  // changes the blend, which only a few effects use.
++  // Blending reads a second shader output. Without it, see vk_state_parts.
+   wanted.dualSrcBlend = available.dualSrcBlend;
+   vk.dual_source = available.dualSrcBlend == VK_TRUE;
+-  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so constant alpha will blend slightly wrong\n");
++  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so what blends by one alpha and stores another is drawn in two parts\n");
++  gx_one_output = !vk.dual_source;
+   // The bounding box: each pixel drawn widens it, from the shader.
+   wanted.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
+   vk.bounding_box = available.fragmentStoresAndAtomics == VK_TRUE;
 @@ -599,12 +604,38 @@ int vk_swapchain_matches_window(void) {
    return !width || !height || (vk.swap_window_width == width && vk.swap_window_height == height);
  }
@@ -472,10 +632,82 @@ index 119cd95..368cc68 100644
    buffers[count++] = frame->draw;
    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 diff --git a/recomp/runtime/gx_vulkan_pipeline.c b/recomp/runtime/gx_vulkan_pipeline.c
-index ea80af3..1e7344d 100644
+index ea80af3..203da39 100644
 --- a/recomp/runtime/gx_vulkan_pipeline.c
 +++ b/recomp/runtime/gx_vulkan_pipeline.c
-@@ -736,6 +736,15 @@ static int build_many(PipelineKey *keys, int count, int write_down) {
+@@ -384,7 +384,7 @@ void vk_pipelines_start(const GxAttribute *attributes, int attribute_count, size
+ // A stage already compiled, in this run or an earlier one, is found by its text's hash.
+ // The hash covers the prefix too, so a change to it or to the device's features is a new stage.
+ static size_t full_text(char *source, size_t size, const char *text) {
+-  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\n", text);
++  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\nlayout(constant_id = 0) const int blends_by_alpha = 0;\n", text);
+   if (bytes >= size) {
+     fprintf(stderr, "shader: text too long\n");
+     exit(9);
+@@ -562,6 +562,30 @@ static VkBlendFactor blend_factor(int which) {
+   return factors[which];
+ }
+ 
++// Without a second shader output, a draw that blends by its own alpha and stores a fixed one is made
++// in two parts: first the fixed alpha alone, wherever the draw lands, and then the color, which
++// leaves the alpha be. In that order because the color's part may write the depth both are tested
++// against. A fixed alpha of 0 needs one part: blending gives it, as none of the new and none of the
++// old. Sonic Unleashed draws most of its scenes this way. Returns how many parts, 1 being the state.
++int gx_one_output;
++static int blends_by_second(const GxRenderState *s) {
++  const int first = GX_FACTOR_SOURCE1_ALPHA, other = GX_FACTOR_INVERSE_SOURCE1_ALPHA;
++  return s->blend_on && s->color_write && (s->blend_source == first || s->blend_source == other || s->blend_target == first || s->blend_target == other);
++}
++int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]) {
++  parts[0] = *state;
++  if (!gx_one_output || !state->alpha_write || state->blend_source_alpha != GX_FACTOR_ONE || !blends_by_second(state)) return 1;
++  if (!stored_alpha) {
++    parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
++    return 1;
++  }
++  parts[1] = *state;
++  parts[1].alpha_write = 0;
++  parts[0].blend_on = parts[0].blend_subtract = parts[0].blend_subtract_alpha = parts[0].color_write = parts[0].depth_write = 0;
++  parts[0].blend_source = parts[0].blend_target = parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
++  return 2;
++}
++
+ enum { FOR_SHADOW = 0 };  // In place of a number of samples.
+ 
+ static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
+@@ -578,10 +602,15 @@ static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
+   uint32_t vertex_stage = stage_find(key->vertex) - 1;
+   VkShaderModule vertex = stages[vertex_stage].module, fragment = stages[stage_find(key->fragment) - 1].module;
+   const Layout *layout = layout_of(vertex_stage);
++  // The one output's alpha is the stages' where the color blends by it, and the fixed one elsewhere.
++  static const int32_t yes = 1;
++  static const VkSpecializationMapEntry entry = {0, 0, sizeof yes};
++  static const VkSpecializationInfo by_alpha = {1, &entry, sizeof yes, &yes};
+   VkVertexInputBindingDescription binding = {0, layout->packing.stride, VK_VERTEX_INPUT_RATE_VERTEX};
+   VkPipelineShaderStageCreateInfo stage_info[2] = {
+     {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
+-    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
++    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
++     .pSpecializationInfo = gx_one_output && blends_by_second(state) ? &by_alpha : 0},
+   };
+   VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                                                 .vertexBindingDescriptionCount = layout->attribute_count ? 1 : 0, .pVertexBindingDescriptions = &binding,
+@@ -693,7 +722,13 @@ static VkPipeline vk_pipeline_find_new(GxShader shader, const GxRenderState *sta
+   return *pipeline;
+ }
+ 
+-void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) { vk_pipeline_find(shader, state, 0); }
++void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) {
++  GxRenderState parts[2];
++  for (int stored = 0; stored < 2; stored++) {
++    const int count = vk_state_parts(state, stored, parts);
++    for (int i = 0; i < count; i++) vk_pipeline_find(shader, &parts[i], 0);
++  }
++}
+ 
+ // Many pipelines at once, on as many workers as there are cores, up to 8, for the start.
+ // Each is built from its key alone, and Vulkan's pipeline cache takes several threads, so
+@@ -736,6 +771,15 @@ static int build_many(PipelineKey *keys, int count, int write_down) {
    long cores = sysconf(_SC_NPROCESSORS_ONLN);
    int workers = cores < 1 ? 1 : cores > MOST_WORKERS ? MOST_WORKERS : (int)cores;
    if (workers > wanted) workers = wanted;
@@ -491,6 +723,34 @@ index ea80af3..1e7344d 100644
    pthread_t threads[MOST_WORKERS];
    for (int i = 0; i < workers; i++) pthread_create(&threads[i], 0, build_batch, 0);
    for (int i = 0; i < workers; i++) pthread_join(threads[i], 0);
+@@ -772,13 +816,22 @@ void vk_pipelines_resample(void) {
+ }
+ 
+ void vk_pipelines_prepare(int count, const GxShader *shaders_used, const GxRenderState *states) {
+-  PipelineKey *keys = calloc((size_t)count + 1, sizeof *keys);
++  PipelineKey *keys = calloc((size_t)count * 3 + 1, sizeof *keys);
++  int wanted = 0;
+   for (int i = 0; i < count; i++) {
+-    keys[i].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
+-    keys[i].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
+-    keys[i].state = states[i];
++    GxRenderState parts[2];
++    // Whether the fixed alpha will be 0 isn't known yet, so both ways are made ready.
++    for (int stored = 0; stored <= gx_one_output; stored++) {
++      const int several = vk_state_parts(&states[i], stored, parts);
++      for (int k = 0; k < several; k++) {
++        keys[wanted].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
++        keys[wanted].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
++        keys[wanted++].state = parts[k];
++      }
++      if (several == 1 && !stored && !memcmp(&parts[0], &states[i], sizeof parts[0])) break;  // The same both ways.
++    }
+   }
+-  build_many(keys, count, 1);
++  build_many(keys, wanted, 1);
+   free(keys);
+ }
+ 
 diff --git a/recomp/runtime/hardware.c b/recomp/runtime/hardware.c
 index 5e78994..120ecb3 100644
 --- a/recomp/runtime/hardware.c
@@ -1468,112 +1728,6 @@ index c933dd8..906ece7 100644
      if hooked:
          print("experiment:", hooked)
      hooked = experiment_unpack.add_hooks(out)  # Sonic Unleashed's packed files, unpacked faster.
-diff --git a/recomp/translate/experiment_skinning.py b/recomp/translate/experiment_skinning.py
-new file mode 100644
-index 0000000..0dc7483
---- /dev/null
-+++ b/recomp/translate/experiment_skinning.py
-@@ -0,0 +1,100 @@
-+"""EXPERIMENT, Sonic Unleashed (RSVE8P) only: models moved by their bones without the Wii's registers.
-+
-+The library places each vertex and its normal by one or two bones (0x80492e0c), a vertex at a time.
-+Translated, every number of it went through the Wii's registers in memory, and each packed one through
-+a conversion that looks up its type: a fifth of the game's own work on a phone. This does the same sums
-+in the same order and with the same rounding on plain variables, for the types the function itself sets.
-+Anything else goes on through the translated code. What it leaves in memory is the same.
-+
-+emit.py calls add_hooks on every title it writes. A game without this function, or where it
-+doesn't look as expected (another version), is left alone. It is per-game code, which the
-+project's rules keep out of the console: an experiment on its own branch.
-+
-+By hand, on a build written before: python recomp/translate/experiment_skinning.py <build dir>/generated
-+"""
-+import sys
-+from pathlib import Path
-+
-+MARK = "/* skinning */"
-+START = "\nvoid f_80492e0c(void) {"
-+LOOP = "L_80492f18:;\n"
-+END = "L_804930f4:;\n"
-+# What makes it the library's: its step from vertex to vertex, its matrices, and its two bones.
-+SIGNS = ("cpu.r[31] = cpu.r[31] + (uint32_t)(6);", "cpu.r[9] = cpu.r[9] + (uint32_t)(3);", "cpu.r[0] = cpu.r[0] * (uint32_t)(48);",
-+         "{ uint32_t e = cpu.r[7] + 2; ps_load_inline(e, 1, 7, 30); }", "{ uint32_t e = cpu.r[9] + 2; ps_store_inline(e, 1, 6, 23); }",
-+         "cpu.f[23] = (double)(float)(cpu.f[12] * cpu.f[23] + cpu.f[29]); cpu.p[23] = cpu.f[23];",
-+         "cpu.f[13] = (double)(float)(cpu.f[13] * cpu.f[30] + cpu.f[28]); cpu.p[13] = cpu.f[13];")
-+HOOK = f"{MARK} if (skin_vertices()) goto L_804930f4;\n"
-+CODE = """static int skin_vertices(void) {
-+  const uint32_t weights = cpu.spr[919], places = cpu.spr[917], turns = cpu.spr[918];
-+  if (((weights >> 16) & 7) != 5 || ((places >> 16) & 7) != 7 || (places & 7) != 7 || ((turns >> 16) & 7) != 6 || (turns & 7) != 6) return 0;
-+  const double weigh = ps_power_of_two(-ps_scale((weights >> 24) & 63));
-+  const double place_in = ps_power_of_two(-ps_scale((places >> 24) & 63)), place_out = ps_power_of_two(ps_scale((places >> 8) & 63));
-+  const double turn_in = ps_power_of_two(-ps_scale((turns >> 24) & 63)), turn_out = ps_power_of_two(ps_scale((turns >> 8) & 63));
-+  const double one = cpu.f[8], least = cpu.f[7];
-+  const uint32_t bones = cpu.r[29];
-+  uint32_t from = cpu.r[31], to = cpu.r[30], normal = cpu.r[8], turned = cpu.r[9], pair = cpu.r[7], last_a = cpu.r[5], last_b = cpu.r[6];
-+  double last = cpu.f[31], m[12] = {cpu.f[6], cpu.f[5], cpu.f[4], cpu.f[3], cpu.f[2], cpu.f[1], cpu.f[0], cpu.f[9], cpu.f[10], cpu.f[11], cpu.f[12], cpu.f[13]};
-+  for (uint32_t left = cpu.ctr; left; left--, pair += 4, from += 6, to += 6, normal += 3, turned += 3) {
-+    const uint32_t a = bones + rd8(pair) * 48, b = bones + rd8(pair + 1) * 48;
-+    const double weight = ps_load_one(pair + 2, 5, weigh), rest = (double)(float)(one - weight);
-+    if (a != last_a || b != last_b || !(weight == last)) {
-+      if (rest < least) for (uint32_t i = 0; i < 12; i++) m[i] = single_to_double(rd32(a + i * 4));
-+      else for (uint32_t i = 0; i < 12; i++) {
-+        const double other = (double)(float)(single_to_double(rd32(b + i * 4)) * rest);
-+        m[i] = (double)(float)(single_to_double(rd32(a + i * 4)) * weight + other);
-+      }
-+      last = weight, last_a = a, last_b = b;
-+    }
-+    const double x = ps_load_one(from, 7, place_in), y = ps_load_one(from + 2, 7, place_in), z = ps_load_one(from + 4, 7, place_in);
-+    double at[3];
-+    for (int i = 0; i < 3; i++) {
-+      double sum = (double)(float)(m[i * 4 + 1] * y);
-+      sum = (double)(float)(m[i * 4] * x + sum);
-+      sum = (double)(float)(m[i * 4 + 2] * z + sum);
-+      at[i] = (double)(float)(m[i * 4 + 3] + sum);
-+    }
-+    ps_store_one(to, 7, place_out, at[0]), ps_store_one(to + 2, 7, place_out, at[1]), ps_store_one(to + 4, 7, place_out, at[2]);
-+    const double nx = ps_load_one(normal, 6, turn_in), ny = ps_load_one(normal + 1, 6, turn_in), nz = ps_load_one(normal + 2, 6, turn_in);
-+    for (int i = 0; i < 3; i++) {
-+      double sum = (double)(float)(m[i * 4 + 1] * ny);
-+      sum = (double)(float)(m[i * 4] * nx + sum);
-+      at[i] = (double)(float)(m[i * 4 + 2] * nz + sum);
-+    }
-+    ps_store_one(turned, 6, turn_out, at[0]), ps_store_one(turned + 1, 6, turn_out, at[1]), ps_store_one(turned + 2, 6, turn_out, at[2]);
-+  }
-+  interrupt_budget -= (int)cpu.ctr - 1;  // The next check for interrupts comes when it would have.
-+  cpu.ctr = 0, cpu.r[31] = from, cpu.r[30] = to, cpu.r[8] = normal, cpu.r[9] = turned, cpu.r[7] = pair, cpu.r[5] = last_a, cpu.r[6] = last_b;
-+  return 1;
-+}
-+"""
-+
-+
-+def add_hooks(folder):
-+    """Adds the lines to a folder of generated code. Returns what it did, or None when the
-+    function isn't there (another game) or doesn't look as expected."""
-+    found = [(path, text) for path in sorted(Path(folder).glob("*.c")) if START in (text := path.read_text())]
-+    if len(found) != 1:
-+        return None
-+    path, before = found[0]
-+    code = "".join(f"{MARK} {line}\n" for line in CODE.splitlines())
-+    text = "".join(line for line in before.splitlines(True) if not line.startswith(MARK))
-+    begin = text.index(START) + 1
-+    body = text[begin:text.index("\n}\n", begin)]
-+    if body.count(LOOP) != 1 or body.count(END) != 1 or any(body.count(sign) != 1 for sign in SIGNS):
-+        return None
-+    text = text[:begin] + code + body.replace(LOOP, HOOK + LOOP) + text[begin + len(body):]
-+    if text != before:
-+        path.write_text(text)
-+    return f"{path.name}: models moved on plain variables"
-+
-+
-+def main():
-+    done = add_hooks(sys.argv[1])
-+    if not done:
-+        raise SystemExit("the skinning isn't there, or doesn't look as expected: not Sonic Unleashed's build?")
-+    print(done)
-+
-+
-+if __name__ == "__main__":
-+    main()
 diff --git a/release/title_build.py b/release/title_build.py
 index 4b4a1d7..c8a468f 100644
 --- a/release/title_build.py
