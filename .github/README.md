@@ -71,6 +71,10 @@ It helps to say:
 - Your graphics card, and the newest file in the `logs` folder of the installed game.
 - On Android: the error report the app makes (Options, System, *Error Report*), or your phone's model and its Android version.
 
+**Step by step, for Android and Windows: [How to report a problem](../docs/reporting-problems.md).**
+
+**En español: [Cómo reportar un problema](../docs/reportar-problemas.md)**, con los pasos para Android y Windows.
+
 Please do not attach files from the game or its disc.
 
 ## Known limits
