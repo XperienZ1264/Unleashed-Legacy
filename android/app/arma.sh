@@ -14,11 +14,11 @@ z.write('salida/classes.dex','classes.dex')
 h=hashlib.sha256()
 for p in sorted(Path('salida/lib').glob('*.so')): z.write(p,'lib/arm64-v8a/'+p.name)
 for p in (Path('kit.zip'),): h.update(p.read_bytes()); z.write(p,'assets/kit.zip',zipfile.ZIP_STORED)
-z.writestr('assets/version.txt','1.5.0-beta3 '+h.hexdigest()[:16])
+z.writestr('assets/version.txt','1.5.0-beta4 '+h.hexdigest()[:16])
 for p in sorted(Path('licencias').iterdir()): z.write(p,'assets/licencias/'+p.name)
 z.close()
 P
 $BT/zipalign.exe -f 4 salida/base.apk salida/alineado.apk
 C=D:/ul-apk/app/clave; [ -f $C/beta.jks ] || { python -c "import secrets;print(secrets.token_urlsafe(24),end='')" > $C/clave.txt; keytool -genkeypair -keystore $C/beta.jks -storepass:file $C/clave.txt -keypass:file $C/clave.txt -alias beta -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Unleashed Legacy"; }
-java -jar $BT/lib/apksigner.jar sign --ks $C/beta.jks --ks-pass file:$C/clave.txt --out UnleashedLegacy-1.5.0-android-beta3.apk salida/alineado.apk
-java -jar $BT/lib/apksigner.jar verify UnleashedLegacy-1.5.0-android-beta3.apk && ls -la *.apk salida/lib
+java -jar $BT/lib/apksigner.jar sign --ks $C/beta.jks --ks-pass file:$C/clave.txt --out UnleashedLegacy-1.5.0-android-beta4.apk salida/alineado.apk
+java -jar $BT/lib/apksigner.jar verify UnleashedLegacy-1.5.0-android-beta4.apk && ls -la *.apk salida/lib

@@ -70,8 +70,36 @@ index 334c657..eb4dc19 100644
      double ms = 1 / 60750.0;
      fprintf(stderr, "slow frame %.1f ms: stream %.1f, present %.1f, disc %.1f, audio %.1f, idle %.1f (longest %.1f), preempted %ld, "
              "waited for graphics %.1f (%u peeks, %u pokes, %u box reads, %u copies touched)\n",
+diff --git a/recomp/runtime/guest_memory.c b/recomp/runtime/guest_memory.c
+index 3af9a18..a7cfdd4 100644
+--- a/recomp/runtime/guest_memory.c
++++ b/recomp/runtime/guest_memory.c
+@@ -182,7 +182,23 @@ static void on_fault(int signal, siginfo_t *info, void *context) {
+   if (slot < OPENED_KEPT) opened[slot] = (uint32_t)(at - base);
+ }
+ 
++// A watched page's fault may need the card to draw and read a copy back. Android handles faults on
++// a stack of their own of 32 KB, and Qualcomm's driver alone wants more than 40 for it on some
++// phones (Adreno 619): the program ended at the day stages' quick step. So they get a large one,
++// with a closed page below it. Elsewhere a fault is handled on the thread's own stack.
++void watch_thread_start(void) {
++#ifdef __ANDROID__
++  enum { ROOM = 1024 * 1024 };
++  const size_t closed = (size_t)sysconf(_SC_PAGESIZE);
++  uint8_t *room = mmap(0, closed + ROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  if (room == MAP_FAILED || mprotect(room, closed, PROT_NONE)) { perror("guest memory: a stack for its faults"); return; }
++  const stack_t stack = {.ss_sp = room + closed, .ss_size = ROOM};
++  if (sigaltstack(&stack, 0)) perror("guest memory: a stack for its faults");
++#endif
++}
++
+ void guest_memory_init(void) {
++  watch_thread_start();
+   guest_memory_reserve();
+   page_size = (uintptr_t)sysconf(_SC_PAGESIZE);
+   log_faults = getenv("WII_RECOMP_GUARD_LOG") != 0;
 diff --git a/recomp/runtime/gx_fifo.c b/recomp/runtime/gx_fifo.c
-index 66ed782..3fe550d 100644
+index 66ed782..3d42960 100644
 --- a/recomp/runtime/gx_fifo.c
 +++ b/recomp/runtime/gx_fifo.c
 @@ -35,6 +35,7 @@
@@ -137,7 +165,15 @@ index 66ed782..3fe550d 100644
  #define EMPTY_SLEEP_NANOSECONDS 50000
  static uint8_t *ring;
  // Each on a cache line of its own: the game's thread writes one for every 32 bytes and the
-@@ -674,7 +697,11 @@ static void ring_add(const uint8_t *bytes, uint32_t count) {
+@@ -526,6 +549,7 @@ static _Atomic int hold_wanted, holding;
+ 
+ static void *commands_thread(void *unused) {
+   (void)unused;
++  watch_thread_start();
+   on_commands_thread = 1;
+   stage_sample_thread(1);
+ #ifdef __linux__
+@@ -674,7 +698,11 @@ static void ring_add(const uint8_t *bytes, uint32_t count) {
    else memcpy(ring + (written & (RING_BYTES - 1)), bytes, count);
    ring_added += count;
    atomic_store_explicit(&ring_written, written + count, memory_order_release);
@@ -150,7 +186,7 @@ index 66ed782..3fe550d 100644
    wake_idle();
  #endif
  }
-@@ -827,6 +854,8 @@ static void send_burst(void) {
+@@ -827,6 +855,8 @@ static void send_burst(void) {
    if ((fifo_flags & CP_STATUS_OVERFLOW) && (cpu.msr & MSR_INTERRUPTS)) poll_interrupts();
  }
  
@@ -559,6 +595,26 @@ index 705a09c..cd855a9 100644
  const LetterShape *letter_shape(int face, int code) {
    static Kept kept[KEPT];
    static int count;
+diff --git a/recomp/runtime/main.c b/recomp/runtime/main.c
+index 7583bca..9823b55 100644
+--- a/recomp/runtime/main.c
++++ b/recomp/runtime/main.c
+@@ -36,6 +36,7 @@
+ #include "profile.h"
+ #include "title.h"
+ #include "net.h"
++#include "memory_watch.h"
+ 
+ #ifndef _WIN32
+ Cpu cpu;
+@@ -107,6 +108,7 @@ void guest_fatal(void) {
+ static Boot boot;
+ 
+ static void *run(void *unused) {
++  watch_thread_start();
+ #ifdef __APPLE__
+   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);  // A frame can't wait for the system's other work.
+ #endif
 diff --git a/recomp/runtime/map_screens_words.h b/recomp/runtime/map_screens_words.h
 index fdb4361..1b6e4a9 100644
 --- a/recomp/runtime/map_screens_words.h
@@ -574,6 +630,15 @@ index fdb4361..1b6e4a9 100644
  
  typedef enum {
    MAP_REGIONS, MAP_STAGES, MAP_DETAIL, MAP_SUMMARY, MAP_ALL, MAP_ACTS, MAP_MISSIONS, MAP_MISSION, MAP_BOSS, MAP_ACT, MAP_RANK, MAP_RECORD, MAP_NO_RECORD, MAP_MEDALS, MAP_WITH_SONIC, MAP_WITH_WEREHOG,
+diff --git a/recomp/runtime/memory_watch.h b/recomp/runtime/memory_watch.h
+index 9b53250..da4a418 100644
+--- a/recomp/runtime/memory_watch.h
++++ b/recomp/runtime/memory_watch.h
+@@ -44,3 +44,4 @@ unsigned watch_faults(void);
+ // offset into the window, returning 0 if it isn't a watched page's.
+ void watch_start(unsigned long page_bytes);
+ int watch_fault(uint64_t offset);
++void watch_thread_start(void);  // First thing on each thread that uses the game's memory (guest_memory.c).
 diff --git a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
 index f0e9892..363a032 100644
 --- a/recomp/runtime/options_menu.c

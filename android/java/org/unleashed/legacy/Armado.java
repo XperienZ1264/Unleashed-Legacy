@@ -60,7 +60,9 @@ public final class Armado extends Service {
     static String version(Context c) {
         try (InputStream in = c.getAssets().open("version.txt")) { return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim(); } catch (IOException e) { return "?"; }
     }
-    static boolean instalado(Context c) { return hayDisco(c) && juego(c).exists() && version(c).equals(lee(new File(c.getFilesDir(), "listo.txt"))); }
+    static boolean instalado(Context c) { return hayDisco(c) && juego(c).exists() && mismo(version(c), lee(new File(c.getFilesDir(), "listo.txt"))); }
+    // El juego armado sirve mientras no cambie lo que lo arma (la suma de kit.zip), aunque la app sea otra.
+    static boolean mismo(String una, String otra) { return una.contains(" ") && una.substring(una.lastIndexOf(' ')).equals(otra.substring(Math.max(0, otra.lastIndexOf(' ')))); }
     static String lee(File f) { try { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim(); } catch (IOException e) { return ""; } }
 
     @Override public IBinder onBind(Intent i) { return null; }
