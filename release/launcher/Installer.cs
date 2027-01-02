@@ -186,6 +186,7 @@ public sealed class Installer
         target = Path.GetFullPath(target).TrimEnd('\\');
         string work = WorkFolder(target), logs = Path.Combine(target, "logs");
         Directory.CreateDirectory(logs);
+        whole = null;
         LogPath = Path.Combine(logs, "instalacion-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
         log = new StreamWriter(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true };
         var clock = Stopwatch.StartNew();
@@ -218,14 +219,20 @@ public sealed class Installer
                 if (found != Known[i, 1]) throw new InstallError("bad_contents", Known[i, 0] + " isn't the one the port was made for");
             }
 
-            Enter("step_translate", 0.36);
-            string build = Path.Combine(work, "build");
-            using (var watch = new Timer(delegate { Advance(Progress + (0.60 - Progress) * 0.02); }, null, 700, 700))
-                Do(Tool(@"python\python.exe"), "-I -X utf8 " + Quote(Path.Combine(Kit, "title_build.py")) + " " + Quote(Kit) + " " + Quote(Path.Combine(game, "sys")) + " " + Quote(build) + (Modern ? "" : " x86-64-v2"), null, null);
+            // An update whose game comes out the same keeps the one that is there: this is what takes minutes.
+            string made = null, same = SameGame(target);
+            if (same != null) { Say("the game's code hasn't changed: title.dll stays"); whole = same; }
+            else
+            {
+                Enter("step_translate", 0.36);
+                string build = Path.Combine(work, "build");
+                using (var watch = new Timer(delegate { Advance(Progress + (0.60 - Progress) * 0.02); }, null, 700, 700))
+                    Do(Tool(@"python\python.exe"), "-I -X utf8 " + Quote(Path.Combine(Kit, "title_build.py")) + " " + Quote(Kit) + " " + Quote(Path.Combine(game, "sys")) + " " + Quote(build) + (Modern ? "" : " x86-64-v2"), null, null);
 
-            Enter("step_compile", 0.60);
-            string made = Path.Combine(build, @"recomp\build");
-            Compile(made);
+                Enter("step_compile", 0.60);
+                made = Path.Combine(build, @"recomp\build");
+                Compile(made);
+            }
 
             Enter("step_place", 0.96);
             if (GameRunning(target)) throw new InstallError("game_open", "the game is open in this folder");
@@ -255,7 +262,7 @@ public sealed class Installer
         foreach (string file in Directory.GetFiles(Path.Combine(Kit, "runtime")))
             if (Path.GetExtension(file) != ".a") Put(file, Path.Combine(runtime, Path.GetFileName(file)), true);
         if (!Modern) Put(Path.Combine(Kit, @"runtime-older\wii-recomp.exe"), Path.Combine(runtime, "wii-recomp.exe"), true);
-        Put(Path.Combine(made, "title.dll"), Path.Combine(runtime, "title.dll"), true);
+        if (made != null) Put(Path.Combine(made, "title.dll"), Path.Combine(runtime, "title.dll"), true);
         // The player's settings, and pictures they changed, stay as they are.
         foreach (string file in Directory.GetFiles(Path.Combine(Kit, "defaults"))) Put(file, Path.Combine(runtime, Path.GetFileName(file)), false);
         string data = Path.Combine(runtime, "title-data", TitleKey);
@@ -283,7 +290,7 @@ public sealed class Installer
             if (Directory.Exists(licences)) CopyTree(licences, Path.Combine(target, "licenses"), 0.97, 0.99);
         }
         // Written last: with it, the folder is an installed game.
-        File.WriteAllText(Path.Combine(target, "install.json"), "{\n  \"version\": \"" + Version + "\",\n  \"game\": \"" + GameId + "\",\n  \"language\": \"" + language + "\",\n  \"title_sha256\": \"" + Hash(Path.Combine(runtime, "title.dll")) + "\"\n}\n");
+        File.WriteAllText(Path.Combine(target, "install.json"), "{\n  \"version\": \"" + Version + "\",\n  \"game\": \"" + GameId + "\",\n  \"language\": \"" + language + "\",\n  \"title_sha256\": \"" + Hash(Path.Combine(runtime, "title.dll")) + "\"" + (whole != null ? ",\n  \"game_code\": \"" + whole + "\"" : "") + "\n}\n");
     }
 
     // --- Playing.
@@ -372,7 +379,7 @@ public sealed class Installer
             if (error == null)
             {
                 List<string> wrong = Differing(made, lowered);
-                if (wrong.Count == 0) return;
+                if (wrong.Count == 0) { if (lowered.Count == 0) whole = GameCode(); return; }
                 Say(wrong.Count + " objects aren't as they should be: " + string.Join(" ", wrong.GetRange(0, Math.Min(20, wrong.Count))));
                 // The same every time, on a computer whose compiler doesn't fail: not damage, so it is taken as it is.
                 if (turn >= 3) return;
@@ -397,6 +404,45 @@ public sealed class Installer
             jobs = Math.Max(1, jobs / 2);
             Say("== step_compile, again: " + failed.Count + " files failed, " + jobs + " at once");
         }
+    }
+
+    // What the kit's game comes out as: the list of its objects' sums, one for each kind of processor. Null without a list.
+    string whole;  // The same, of the game being installed, when every object came out as listed.
+    string GameCode()
+    {
+        string sums = Path.Combine(Kit, Modern ? "objects-x86-64-v3.txt" : "objects-x86-64-v2.txt");
+        return File.Exists(sums) ? Hash(sums) : null;
+    }
+    // The kit's game when the folder already holds it, whole and for this processor; null when it has to be built.
+    // UNLEASHED_LEGACY_REBUILD=1 always builds it.
+    string SameGame(string target)
+    {
+        try
+        {
+            string code = GameCode(), title = Path.Combine(target, @"runtime\title.dll");
+            if (code == null || !Installed(target) || Environment.GetEnvironmentVariable("UNLEASHED_LEGACY_REBUILD") == "1") return null;
+            string text = File.ReadAllText(Path.Combine(target, "install.json")), had = Regex.Match(text, "\"game_code\": \"(\\w+)\"").Groups[1].Value;
+            if (had == "") had = CodeBefore(target, Regex.Match(text, "\"version\": \"([^\"]+)\"").Groups[1].Value);
+            return had == code && Regex.Match(text, "\"title_sha256\": \"(\\w+)\"").Groups[1].Value == Hash(title) ? code : null;
+        }
+        catch (Exception e) { Say("looking at the game that is there: " + e.Message); return null; }
+    }
+    // Versions 1.5.0 to 1.6.1 didn't note it, and share one game. The log of the last install that ended says for which
+    // processor it was built, and whether anything in it came out otherwise.
+    static string CodeBefore(string target, string version)
+    {
+        if (version != "1.5.0" && version != "1.6.0" && version != "1.6.1") return null;
+        string[] logs = Directory.GetFiles(Path.Combine(target, "logs"), "instalacion-*.log");
+        Array.Sort(logs, StringComparer.Ordinal);
+        for (int i = logs.Length - 1; i >= 0; i--)
+        {
+            string text;
+            using (var file = new StreamReader(new FileStream(logs[i], FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) text = file.ReadToEnd();
+            if (!Regex.IsMatch(text, @"^done in \d+ s", RegexOptions.Multiline)) continue;
+            if (!text.StartsWith("Unleashed Legacy " + version + " ") || text.Contains("== step_compile, again") || text.Contains("aren't as they should be")) return null;
+            return text.Contains("MB of memory free, x86-64-v3") ? "f75c6ddfb878c219ed5f5c53c4951f38956445ff622d75e2ad9a6030ac82ba7a" : text.Contains("MB of memory free, x86-64-v2") ? "f20359519c92726f9e86c1d9947e03275f0997703b772b3e54f8551ce6080f2f" : null;
+        }
+        return null;
     }
 
     List<string> Differing(string made, HashSet<string> except)
