@@ -18,7 +18,11 @@ public final class Juego extends SDLActivity {
 
     // La fila "Informe de errores" de las opciones (options_menu.c). La pantalla es de la app publica; la de pruebas no la tiene.
     private static final int INFORME = COMMAND_USER;
+    // La fila "Mover botones", con el idioma del menu.
+    private static final int MOVER = COMMAND_USER + 1;
+    private Botones botones;
     @Override protected boolean onUnhandledMessage(int command, Object param) {
+        if (command == MOVER && botones != null) { botones.acomoda(param instanceof Integer ? (Integer) param : 1); return true; }
         if (command != INFORME) return super.onUnhandledMessage(command, param);
         try { startActivity(new android.content.Intent().setClassName(this, "org.unleashed.legacy.Informe")); } catch (android.content.ActivityNotFoundException e) { android.util.Log.w("unleashed", "sin informe"); }
         return true;
@@ -30,7 +34,14 @@ public final class Juego extends SDLActivity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (mLayout != null) mLayout.addView(new Botones(this), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (mLayout != null) mLayout.addView(botones = new Botones(this), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // Con los botones a medio acomodar, "atras" termina de acomodarlos.
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (botones == null || !botones.acomodando() || e.getKeyCode() != android.view.KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);
+        if (e.getAction() == android.view.KeyEvent.ACTION_UP) botones.termina();
+        return true;
     }
 
     private static final class Pantalla extends SDLSurface {

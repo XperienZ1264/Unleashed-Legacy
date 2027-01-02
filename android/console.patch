@@ -640,7 +640,7 @@ index 9b53250..da4a418 100644
  int watch_fault(uint64_t offset);
 +void watch_thread_start(void);  // First thing on each thread that uses the game's memory (guest_memory.c).
 diff --git a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
-index f0e9892..363a032 100644
+index f0e9892..5dfadfd 100644
 --- a/recomp/runtime/options_menu.c
 +++ b/recomp/runtime/options_menu.c
 @@ -29,6 +29,10 @@
@@ -661,7 +661,7 @@ index f0e9892..363a032 100644
 +#ifdef __ANDROID__  // With no window, no other screen and no keyboard to set.
 +static const OptionRow tab_rows[TABS][24] = {
 +  {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, ROW_REPORT, OPTION_ROWS},
-+  {HEAD_PAD, ROW_TOUCH, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
++  {HEAD_PAD, ROW_TOUCH, ROW_MOVE, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
 +  {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
 +  {ROW_PRESET, HEAD_SCREEN, ROW_FPS, ROW_SPEED, ROW_SCALE, ROW_ASPECT, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
 +   ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_REFLECTIONS, ROW_FILMS, OPTION_ROWS},
@@ -703,7 +703,7 @@ index f0e9892..363a032 100644
  static int format_place(void) {
    for (int i = 0; i < FORMATS; i++) if (formats[i] == state.format) return i;
    return 0;
-@@ -195,7 +218,14 @@ static Value value_of(const Item *item) {
+@@ -195,7 +218,15 @@ static Value value_of(const Item *item) {
    case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
    case ROW_EFFECTS: v.level = state.effects * 10; break;
    case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
@@ -711,6 +711,7 @@ index f0e9892..363a032 100644
 +  case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : say(state.preset == PRESET_LOW ? SAY_LOW : state.preset == PRESET_BALANCED ? SAY_BALANCED : state.preset == PRESET_ULTRA ? SAY_QUALITY : SAY_PRESET_CUSTOM); break;
 +  case ROW_SPEED: v.check = state.speed; break;
 +  case ROW_REPORT: plain = "OK"; break;
++  case ROW_MOVE: plain = say(SAY_CONFIGURE); break;
 +  case ROW_TOUCH: snprintf(v.text, sizeof v.text, "%d%%", (int[]){30, 50, 80}[state.touch]); return v;
 +#else
    case ROW_PRESET: plain = state.preset == PRESET_WII ? "WII" : state.preset == PRESET_ULTRA ? "ULTRA" : say(SAY_PRESET_CUSTOM); break;
@@ -718,7 +719,7 @@ index f0e9892..363a032 100644
    case ROW_WINDOW: {
      int width, height;
      if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
-@@ -217,9 +247,10 @@ static Value value_of(const Item *item) {
+@@ -217,9 +248,10 @@ static Value value_of(const Item *item) {
    case ROW_ALPHA: v.check = state.samples && state.samples_alpha; break;
    case ROW_SMOOTH: v.check = state.smooth; break;
    case ROW_TEXTURES: if (state.textures) snprintf(v.text, sizeof v.text, "%dx", 1 << state.textures); else plain = say(SAY_ORIGINAL); break;
@@ -730,7 +731,7 @@ index f0e9892..363a032 100644
    case ROW_FILMS: plain = say(state.films ? SAY_FILMS_IMPROVED : SAY_ORIGINAL); break;
    case ROW_SHARPNESS: v.level = state.sharpness * 10; break;
    case ROW_CONTRAST: snprintf(v.text, sizeof v.text, "%d%%", state.contrast * 10); break;
-@@ -324,7 +355,7 @@ static int change(OptionRow row, int step, int round) {
+@@ -324,7 +356,7 @@ static int change(OptionRow row, int step, int round) {
      if ((to != 0) != surround) ask(OPTIONS_ASKS_CHANNELS + (to ? 2 : 1));
      break;
    }
@@ -739,13 +740,16 @@ index f0e9892..363a032 100644
      to = (state.preset + PRESETS - 1) % PRESETS;
      if (!stepped(&to, step, 0, PRESETS - 1, round)) return 0;
      options_preset_set((to + 1) % PRESETS);
-@@ -343,24 +374,39 @@ static int change(OptionRow row, int step, int round) {
+@@ -343,24 +375,42 @@ static int change(OptionRow row, int step, int round) {
    case ROW_SCALE: if (!change_scale(step, round)) return 0; break;
    case ROW_FULLSCREEN: state.fullscreen = !window_fullscreen(); window_request_fullscreen(state.fullscreen); break;
    case ROW_VSYNC: state.vsync = !state.vsync; options_vsync_changed(); break;
 +#ifdef __ANDROID__
 +  case ROW_REPORT:
 +    if (round) fprintf(stderr, "options: the player asks for a report\n"), SDL_SendAndroidMessage(0x8000, 0);  // Juego.java opens it over the game.
++    return round;
++  case ROW_MOVE:
++    if (round) SDL_SendAndroidMessage(0x8001, menu.language);  // Botones.java lets them be dragged, over the menu.
 +    return round;
 +  case ROW_SPEED: velocidad_pedida = state.speed = !state.speed; break;
 +  case ROW_TOUCH: if (!stepped(&state.touch, step, 0, 2, round)) return 0; break;
@@ -781,7 +785,7 @@ index f0e9892..363a032 100644
    case ROW_FILMS: state.films = !state.films; gx_film_improved = state.films; break;
    case ROW_SHARPNESS: if (!stepped(&state.sharpness, step, 0, 10, round)) return 0; break;
    case ROW_CONTRAST: if (!stepped(&state.contrast, step, 5, 15, round)) return 0; break;
-@@ -370,7 +416,7 @@ static int change(OptionRow row, int step, int round) {
+@@ -370,7 +420,7 @@ static int change(OptionRow row, int step, int round) {
    case ROW_COUNTER: state.counter = !state.counter; break;
    case ROW_RESET:
      if (!round) return 0;  // Only by pressing A.
@@ -790,16 +794,16 @@ index f0e9892..363a032 100644
      state.brightness = state.contrast = state.saturation = 10;
      state.blur = state.films = gx_film_improved = 1;
      gx_copy_shadow_size(0);
-@@ -477,7 +523,7 @@ static int mouse_uses(int accept) {
+@@ -477,7 +527,7 @@ static int mouse_uses(int accept) {
    if (over == NO_ROW) return 1;  // On nothing: the press isn't the chosen row's.
    *chosen() = over;
    Area value = value_area(over - *top());
 -  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET)
-+  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET && all[over].row != ROW_REPORT)
++  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET && all[over].row != ROW_REPORT && all[over].row != ROW_MOVE)
      use(x < value.x + value.w / 2 ? -1 : 1, 0);
    else use(0, 1);
    return 1;
-@@ -675,7 +721,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+@@ -675,7 +725,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
    Area r = right_panel();
    float x = r.x + r.w / 2, y = r.y + 22 + 119, s = 1;
    if (item->row == OPTION_ROWS) { draw_balloon(c, x, y, s, menu.listening == 1 ? "?" : v->text); return; }
@@ -808,7 +812,7 @@ index f0e9892..363a032 100644
    if (item->row == ROW_ICONS) {
      int width, height;
      const uint8_t *picture = pad_pictures_of(pad_icons_set(pad_icons_style_now()), &width, &height);
-@@ -692,7 +738,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+@@ -692,7 +742,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
      return;
    }
    float shape = item->row != ROW_ASPECT ? 0 : state.format == VIDEO_FORMAT_4_3 ? 4.0f / 3 : 16.0f / 9;
@@ -817,7 +821,7 @@ index f0e9892..363a032 100644
    draw_screen(c, x, y - 4, s, item->row == ROW_COUNTER ? "60" : texts ? v->text : item->row == ROW_FULLSCREEN ? "[  ]" : 0, shape);
  }
  
-@@ -785,7 +831,11 @@ static int draw(void) {
+@@ -785,7 +835,11 @@ static int draw(void) {
      draw_figure(c, item, &value);
      Area p = right_panel();
      float y = p.y + 296;
@@ -880,10 +884,10 @@ index f033d41..bbd4c83 100644
    int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
    int japanese_voices, no_subtitles;
 diff --git a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
-index 5b1825f..88007ee 100644
+index 5b1825f..f2a61f3 100644
 --- a/recomp/runtime/options_words.c
 +++ b/recomp/runtime/options_words.c
-@@ -27,6 +27,12 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -27,6 +27,14 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wählt, welche Tasten das Spiel anzeigt. Bei Benutzung der Tastatur erscheinen deren Tasten von selbst.",
       "Sceglie quali tasti mostra il gioco. Usando la tastiera, compaiono da soli i suoi tasti.",
       "Elige qué botones muestra el juego. Al usar el teclado aparecen solas sus teclas."}},
@@ -893,10 +897,12 @@ index 5b1825f..88007ee 100644
 +     "Salva i registri nei download, per segnalarci un problema.", "Guarda los registros en Descargas, para avisarnos de un error gráfico o un cierre."}},
 +  [ROW_TOUCH] = {{"タッチボタン", "Touch Buttons", "Boutons tactiles", "Touch-Tasten", "Tasti sullo schermo", "Botones táctiles"},
 +    {"画面のボタンの濃さです。コントローラーをつなぐと自動で消えます。", "How clearly the buttons on the screen are seen. They hide on their own when a controller is connected.", "Visibilité des boutons à l'écran. Ils disparaissent dès qu'une manette est connectée.", "Wie deutlich die Tasten auf dem Bildschirm zu sehen sind. Mit einem Controller verschwinden sie von selbst.", "Quanto si vedono i tasti sullo schermo. Spariscono da soli quando si collega un controller.", "Qué tanto se ven los botones en la pantalla. Se ocultan solos al conectar un mando."}},
++  [ROW_MOVE] = {{"ボタンの配置", "Move Buttons", "Placer les boutons", "Tasten verschieben", "Sposta i tasti", "Mover botones"},
++    {"画面のボタンを指で好きな場所へ動かします。元の配置にも戻せます。", "Lets you drag each button on the screen wherever you like, or put them all back where they were.", "Permet de faire glisser chaque bouton où vous voulez, ou de tous les remettre à leur place.", "Lässt dich jede Taste auf dem Bildschirm an eine beliebige Stelle ziehen oder alle zurücksetzen.", "Permette di trascinare ogni tasto dove preferisci, o di rimetterli tutti al loro posto.", "Arrastra con el dedo cada botón de la pantalla a donde quieras, o devuélvelos todos a su lugar."}},
    [ROW_QUICK] = {{"QTEのボタン", "QTE Buttons", "Boutons des QTE", "QTE-Tasten", "Tasti dei QTE", "Botones de los QTE"},
      {"QTEで押すボタンの順番を選びます。Wii版か、PlayStation 2版と同じ順番です。キーボードでは変わりません。",
       "Chooses which buttons quick-time events ask for, and in what order: the Wii version's or the PlayStation 2 version's. The keyboard's stay as they are.",
-@@ -102,6 +108,10 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -102,6 +110,10 @@ const RowWords row_words[OPTION_ROWS] = {
       "Automatisch füllt das Fenster. Original behält das Format des Spiels bei. Der Rest bleibt schwarz.",
       "Automatico riempie la finestra. Originale mantiene il formato del gioco. Il resto rimane nero.",
       "Automático llena la ventana. Original conserva la forma para la que se dibujó el juego. Lo que sobra queda en negro."}},
@@ -907,7 +913,7 @@ index 5b1825f..88007ee 100644
    [ROW_SCALE] = {{"解像度スケール", "Resolution Scale", "Échelle de résolution", "Auflösungsskala", "Scala di risoluzione", "Escala de resolución"},
      {"ウィンドウに対する描画解像度です。高いほど鮮明ですが、グラフィックカードの負荷が増えます。最大はWiiの5倍です。",
       "How finely the game is drawn, against the window's size. Higher is sharper and asks more of the graphics card. The most is five times the Wii's.",
-@@ -109,6 +119,7 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -109,6 +121,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Wie fein das Spiel gezeichnet wird, gemessen am Fenster. Höher ist schärfer und fordert die Grafikkarte mehr. Höchstens das Fünffache der Wii.",
       "Quanto è fine l'immagine rispetto alla finestra. Più alta è, più è nitida e più pesa sulla scheda video. Al massimo cinque volte la Wii.",
       "Con cuánto detalle se dibuja el juego respecto de la ventana. Más alto es más nítido y exige más a la tarjeta gráfica. El máximo es cinco veces el de Wii."}},
@@ -915,7 +921,7 @@ index 5b1825f..88007ee 100644
    [ROW_FULLSCREEN] = {{"フルスクリーン", "Full Screen", "Plein écran", "Vollbild", "Schermo intero", "Pantalla completa"},
      {"画面全体に表示します。F11でも切り替えられます。", "Uses the whole screen. F11 switches it too.", "Utilise tout l'écran. F11 fait de même.",
       "Nutzt den ganzen Bildschirm. Auch mit F11.", "Usa tutto lo schermo. Anche con F11.", "Usa toda la pantalla. También se cambia con F11."}},
-@@ -116,6 +127,12 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -116,6 +129,12 @@ const RowWords row_words[OPTION_ROWS] = {
      {"画面のちらつきや横ずれを防ぎます。オフにすると反応が少し速くなります。", "Keeps the picture from tearing. Without it the game answers slightly sooner.",
       "Évite que l'image se déchire. Sans elle, le jeu répond un peu plus vite.", "Verhindert Bildrisse. Ohne reagiert das Spiel etwas schneller.",
       "Evita che l'immagine si spezzi. Senza, il gioco risponde un po' prima.", "Evita que la imagen se corte. Sin él, el juego responde un poco antes."}},
@@ -928,7 +934,7 @@ index 5b1825f..88007ee 100644
    [ROW_FPS] = {{"FPS上限", "FPS Limit", "Limite de FPS", "FPS-Limit", "Limite FPS", "Límite de FPS"},
      {"1秒間のコマ数、30から60まで。すぐに変わります。",
       "Pictures a second, 30 to 60, changed at once. Higher is smoother.",
-@@ -123,6 +140,7 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -123,6 +142,7 @@ const RowWords row_words[OPTION_ROWS] = {
       "Bilder pro Sekunde, 30 bis 60, sofort. Höher ist flüssiger.",
       "Fotogrammi al secondo, da 30 a 60, subito. Più alto è più fluido.",
       "Cuadros por segundo, de 30 a 60, al instante. Más alto es más fluido."}},
@@ -936,7 +942,7 @@ index 5b1825f..88007ee 100644
    [ROW_BRIGHTNESS] = {{"明るさ", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
      {"画面の明るさです。100%がゲーム本来の明るさです。", "How bright the picture is. 100% is the game's own.", "Luminosité de l'image. 100 % est celle du jeu.",
       "Helligkeit des Bildes. 100 % ist die des Spiels.", "Luminosità dell'immagine. 100% è quella del gioco.", "El brillo de la imagen. 100% es el propio del juego."}},
-@@ -146,8 +164,8 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -146,8 +166,8 @@ const RowWords row_words[OPTION_ROWS] = {
  
    [HEAD_SHADOWS] = {{"影と光", "Shadows and Lighting", "Ombres et éclairage", "Schatten und Licht", "Ombre e luci", "Sombras e iluminación"}, {0}},
    [ROW_SHADOWS] = {{"影の解像度", "Shadow Resolution", "Résolution des ombres", "Schattenauflösung", "Risoluzione ombre", "Resolución de sombras"},
@@ -947,7 +953,7 @@ index 5b1825f..88007ee 100644
    [ROW_GI] = {{"GIフィルタ", "GI Filtering", "Filtrage de la GI", "GI-Filterung", "Filtro GI", "Filtrado de GI"},
      {"背景に焼き込まれた光と影のぼかし方です。", "How the light and shade kept in the scenery are smoothed.", "Lissage de la lumière et des ombres du décor.",
       "Wie Licht und Schatten der Umgebung geglättet werden.", "Come vengono sfumate luci e ombre dello scenario.", "Cómo se suavizan la luz y la sombra guardadas en el escenario."}},
-@@ -160,6 +178,10 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -160,6 +180,10 @@ const RowWords row_words[OPTION_ROWS] = {
       "Die Unschärfe beim Boost. Verbessert folgt der Kamera und lässt Sonic scharf. Für den modernen Sonic.",
       "La sfocatura durante il turbo. Migliorata segue la telecamera e lascia nitido Sonic. Per il Sonic moderno.",
       "El desenfoque al usar el turbo. Mejorado sigue a la cámara y deja nítido a Sonic. Funciona con el Sonic moderno."}},
@@ -958,7 +964,7 @@ index 5b1825f..88007ee 100644
    [ROW_FILMS] = {{"ムービー", "Cutscenes", "Cinématiques", "Zwischensequenzen", "Filmati", "Cinemáticas"},
      {"ムービーの表示方法です。改良版は輪郭をなめらかでくっきり見せます。映像そのものは変わりません。",
       "How cutscene videos are enlarged. Enhanced makes edges smooth and sharp. The videos are the same.",
-@@ -230,12 +252,26 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
+@@ -230,12 +254,26 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
      "So nah wie möglich an der Wii: ihre Auflösung, 30 FPS und keine Verbesserungen.",
      "Il più vicino possibile alla Wii: la sua risoluzione, 30 FPS e nessun miglioramento.",
      "Lo más parecido a la Wii: su resolución, 30 FPS y sin mejoras gráficas."},
@@ -986,7 +992,7 @@ index 5b1825f..88007ee 100644
    [SAY_CUSTOM] = {"カスタム", "CUSTOM", "PERSO", "EIGENE", "PERSONALIZZATA", "PROPIA"},
    [SAY_LATER] = {"この項目はまだ使えません。", "Not available yet.", "Pas encore disponible.", "Noch nicht verfügbar.", "Non ancora disponibile.", "Todavía no está disponible."},
 diff --git a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
-index 12e4107..7c4f80b 100644
+index 12e4107..54a1b53 100644
 --- a/recomp/runtime/options_words.h
 +++ b/recomp/runtime/options_words.h
 @@ -4,13 +4,13 @@
@@ -996,7 +1002,7 @@ index 12e4107..7c4f80b 100644
 -  ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES,
 -  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
 +  ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, ROW_REPORT,
-+  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_TOUCH, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
++  HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_TOUCH, ROW_MOVE, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG,
    HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS,
 -  HEAD_SCREEN, ROW_PRESET, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
 +  HEAD_SCREEN, ROW_PRESET, ROW_SPEED, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
