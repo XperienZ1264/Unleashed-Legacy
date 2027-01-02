@@ -45,6 +45,7 @@ int video_settings_picture(VideoPicture *picture);
 enum { VIDEO_FORMAT_WHOLE, VIDEO_FORMAT_16_9, VIDEO_FORMAT_4_3, VIDEO_FORMAT_ORIGINAL, VIDEO_FORMATS };
 void video_settings_shape(int across, int down);  // The one the game draws for, which is the original.
 void video_settings_area(int width, int height, int *x, int *y, int *w, int *h);
+void video_settings_pack_toggle(void);  // The texture pack on or off, from its key (key_map.c).
 int video_settings_textures(void);  // The least anisotropic filtering for textures with smaller levels, as a power of two.
 // The picture's size, as a fraction of the Wii's, and a count that changes each time the
 // menu picks another. Backends that can make the picture again between frames do.

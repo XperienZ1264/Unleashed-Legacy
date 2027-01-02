@@ -9,6 +9,8 @@ const char *disc_folder(int language);
 uint8_t *disc_unpacked(const char *path, uint32_t *bytes);
 // Also there: reads and unpacks it ahead, on another thread, for disc_unpacked to have it at once. A few are kept for good.
 void disc_prepare(const char *path);
+// The same from bytes already read.
+uint8_t *disc_unpack(const uint8_t *packed, uint32_t size, uint32_t *bytes);
 // The first of its files whose name ends that way, or 0.
 const uint8_t *disc_inside(const uint8_t *all, uint32_t bytes, const char *ending, uint32_t *size);
 

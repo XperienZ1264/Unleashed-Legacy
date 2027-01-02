@@ -98,21 +98,6 @@ index 3af9a18..a7cfdd4 100644
    guest_memory_reserve();
    page_size = (uintptr_t)sysconf(_SC_PAGESIZE);
    log_faults = getenv("WII_RECOMP_GUARD_LOG") != 0;
-diff --git a/recomp/runtime/gx_backend.h b/recomp/runtime/gx_backend.h
-index 5711b8b..e03a1b9 100644
---- a/recomp/runtime/gx_backend.h
-+++ b/recomp/runtime/gx_backend.h
-@@ -42,6 +42,10 @@ typedef struct {
-   uint8_t cull;
- } GxRenderState;
- 
-+// Set where a shader has one output alone, as on many phones. Its alpha can't both blend and be
-+// stored, so a draw that needs two is made in two parts (vk_state_parts).
-+extern int gx_one_output;
-+
- // Depth runs from depth_near, for the chip's z of -w, to depth_far, for 0, within 0 to 1.
- typedef struct { float x, y, width, height, depth_near, depth_far; } GxViewport;
- typedef struct { int x, y, width, height; } GxRectangle;
 diff --git a/recomp/runtime/gx_fifo.c b/recomp/runtime/gx_fifo.c
 index 66ed782..3d42960 100644
 --- a/recomp/runtime/gx_fifo.c
@@ -210,60 +195,11 @@ index 66ed782..3d42960 100644
  static void feed_stream(uint32_t value, int bytes) {
    if (gx_efb_pokes_waiting) gx_efb_send_pokes();
    if (burst_used + (uint32_t)bytes <= BURST_BYTES) {  // As it nearly always does: the value whole, high byte first.
-diff --git a/recomp/runtime/gx_tev.c b/recomp/runtime/gx_tev.c
-index e57083c..185b08e 100644
---- a/recomp/runtime/gx_tev.c
-+++ b/recomp/runtime/gx_tev.c
-@@ -824,7 +824,7 @@ void gx_tev_write_shader(const TevKey *key, int bounding_box, ShaderText *text)
-   }
-   // Blending reads the stages' alpha, kept apart from the alpha that gets stored.
-   gx_text_add(text, "  blend_alpha = result;\n");
--  if (key->constant_alpha) gx_text_add(text, "  result.a = alpha_settings.z;\n");
-+  if (key->constant_alpha) gx_text_add(text, gx_one_output ? "  if (blends_by_alpha == 0) result.a = alpha_settings.z;\n" : "  result.a = alpha_settings.z;\n");
-   if (key->depth_mode) add_depth(text, key);
-   if (key->fog_type) add_fog(text, key);
-   // After fog, and leaving a constant output alpha alone, as in Dolphin.
 diff --git a/recomp/runtime/gx_vulkan.c b/recomp/runtime/gx_vulkan.c
-index fb102ce..ae90c79 100644
+index c297ddf..ae90c79 100644
 --- a/recomp/runtime/gx_vulkan.c
 +++ b/recomp/runtime/gx_vulkan.c
-@@ -115,7 +115,7 @@ static GxShader shader_in_use, clear_shader;
- static GxRenderState state_in_use;
- static VkViewport viewport_wanted, viewport_set;
- static VkRect2D scissor_wanted, scissor_set;
--static VkPipeline pipeline_set;
-+static VkPipeline pipeline_set, pipeline_before;  // The last is for a draw's first part, if it has two (vk_state_parts).
- static GxTexture *blank_texture;
- static Binding bindings[MAX_TEXTURE_MAPS];
- static VkDescriptorImageInfo maps_set[MAX_TEXTURE_MAPS];
-@@ -130,6 +130,15 @@ static VkBuffer index_buffer_bound, vertex_buffer_bound;
- // in the order and with the turn each strip's would have, and drawn once. Anything else
- // recorded first sends the strips gathered so far.
- static struct { int open; int32_t first, next; VkDeviceSize index_at; uint32_t indices; } run;
-+// A draw is recorded once for each of its parts, and the pipeline set is its last one's.
-+static int begin_parts(VkCommandBuffer commands) {
-+  if (pipeline_before) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_before);
-+  return pipeline_before != VK_NULL_HANDLE;
-+}
-+static int next_part(VkCommandBuffer commands, int part) {
-+  if (part) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_set);
-+  return part - 1;
-+}
- static void flush_run(void) {
-   if (!run.open) return;
-   run.open = 0;
-@@ -138,7 +147,9 @@ static void flush_run(void) {
-     vkCmdBindIndexBuffer(commands, vk.frame->indices.buffer, 0, VK_INDEX_TYPE_UINT16);
-     index_buffer_bound = vk.frame->indices.buffer;
-   }
--  vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
-+  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
-+    vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
-+  }
- }
- // Space in one of this frame's rings, which grows when it's full. -1 once it can't.
- static VkDeviceSize take_room(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment) {
-@@ -156,6 +167,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
+@@ -167,6 +167,12 @@ static uint8_t blocks[GX_CONSTANT_BLOCKS][GX_CONSTANT_BYTES];
  static uint32_t block_bytes[GX_CONSTANT_BLOCKS], block_offsets[GX_CONSTANT_BLOCKS];
  static unsigned blocks_waiting;
  
@@ -276,7 +212,7 @@ index fb102ce..ae90c79 100644
  static void window_prepare(void) { glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API); }
  
  static void window_ready(struct GLFWwindow *window) { vk_create_instance_and_surface(window); }
-@@ -273,7 +290,14 @@ static void create_render_passes(VkRenderPass *passes, VkFormat format, int coun
+@@ -284,7 +290,14 @@ static void create_render_passes(VkRenderPass *passes, VkFormat format, int coun
    };
    VkAttachmentReference color = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, depth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
    VkSubpassDescription subpass = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthStencilAttachment = &depth};
@@ -292,7 +228,7 @@ index fb102ce..ae90c79 100644
    for (int kind = 0; kind < 8; kind++) {
      attachments[1].storeOp = kind & DROPS_DEPTH ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
      attachments[0].loadOp = kind & CLEARS_COLOR ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-@@ -797,18 +821,40 @@ static VkRect2D rectangle_union(const VkRect2D *a, const VkRect2D *b) {
+@@ -808,18 +821,40 @@ static VkRect2D rectangle_union(const VkRect2D *a, const VkRect2D *b) {
  // A tile-based chip loads and stores everything in a pass's area, so a pass covers only
  // what it draws. It starts with the first draw's rectangle, and a later draw outside
  // that reopens it wider, which keeps every pixel but costs one more pass.
@@ -336,7 +272,7 @@ index fb102ce..ae90c79 100644
    if (pass_open) {
      // Below the picture is apart from it, and joining them would reload the whole picture.
      int apart = area->offset.y >= (int64_t)pass_area.offset.y + pass_area.extent.height;
-@@ -819,7 +865,7 @@ static void begin_pass(const VkRect2D *area) {
+@@ -830,7 +865,7 @@ static void begin_pass(const VkRect2D *area) {
    pass_opening(0, &wanted);
    int depthless = depthless_pass_wanted(), learned = depthless ? CLEARS_DEPTH | DROPS_DEPTH : pass_kind_learned();
    // Whatever the picture held here is about to be drawn over, so it needn't be loaded.
@@ -345,7 +281,7 @@ index fb102ce..ae90c79 100644
    VkClearValue values[2] = {{.color = {{0, 0, 0, 0}}}, {.depthStencil = {depthless ? 1.0f : depth_use.clear_depth, 0}}};
    VkRenderPassBeginInfo info = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = render_passes[learned], .framebuffer = framebuffer_for(0, depthless),
                                  .renderArea = wanted, .clearValueCount = 2, .pClearValues = values};
-@@ -830,6 +876,12 @@ static void begin_pass(const VkRect2D *area) {
+@@ -841,6 +876,12 @@ static void begin_pass(const VkRect2D *area) {
    pass_open = 1;
    pass_area = wanted;
    gx_stats.passes++;
@@ -358,67 +294,7 @@ index fb102ce..ae90c79 100644
  }
  
  // Sends the pass so far to the card without waiting, and goes on in the next set of
-@@ -1116,11 +1168,20 @@ static int place_constants(VkCommandBuffer commands) {
-   return 1;
- }
- 
--static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) {
--  if (pipeline == pipeline_set) return;
-+static void set_pipelines(VkCommandBuffer commands, VkPipeline before, VkPipeline pipeline) {
-+  if (pipeline == pipeline_set && before == pipeline_before) return;
-   flush_run();
--  vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-+  if (pipeline != pipeline_set) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-   pipeline_set = pipeline;
-+  pipeline_before = before;
-+}
-+static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) { set_pipelines(commands, VK_NULL_HANDLE, pipeline); }
-+static void set_draw_pipeline(VkCommandBuffer commands, int shadow) {
-+  enum { CONSTANT_ALPHA = 0x42 };
-+  GxRenderState parts[2];
-+  const int count = vk_state_parts(&state_in_use, gx.bp[CONSTANT_ALPHA] & 255, parts);
-+  VkPipeline before = count > 1 ? vk_pipeline_find(shader_in_use, &parts[0], shadow) : VK_NULL_HANDLE;
-+  set_pipelines(commands, before, vk_pipeline_find(shader_in_use, &parts[count - 1], shadow));
- }
- 
- static void set_viewport_and_scissor(VkCommandBuffer commands, const VkViewport *viewport_now, const VkRect2D *scissor_now) {
-@@ -1476,7 +1537,7 @@ static void draw(int primitive, int count) {
-   begin_pass(&area);
-   next_work_uses_depth = next_work_covers = 0;
-   if (state_in_use.depth_test_on || state_in_use.depth_write) depth_touched(depth_use.number);
--  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 0));
-+  set_draw_pipeline(commands, 0);
-   set_viewport_and_scissor(commands, &viewport_wanted, &area);
-   bind_maps(commands);
-   if (box.set && !box.bound) {
-@@ -1503,18 +1564,20 @@ static void draw(int primitive, int count) {
- static void record_shape(VkCommandBuffer commands, int primitive, int32_t first, int count) {
-   flush_run();
-   if (primitive == PRIM_TRIANGLES) {
--    vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
-+    for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
-     return;
-   }
-   if (index_buffer_bound != shape_indices.buffer) {
-     vkCmdBindIndexBuffer(commands, shape_indices.buffer, 0, VK_INDEX_TYPE_UINT16);
-     index_buffer_bound = shape_indices.buffer;
-   }
--  if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
--    uint32_t triangles = (uint32_t)(count - 2);
--    vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
--  } else {
--    vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
-+  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
-+    if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
-+      uint32_t triangles = (uint32_t)(count - 2);
-+      vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
-+    } else {
-+      vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
-+    }
-   }
- }
- 
-@@ -1930,7 +1993,7 @@ static void to_display(uint32_t image) {
+@@ -1952,7 +1993,7 @@ static void to_display(uint32_t image) {
    TIMELINE_BEGIN("to the display");
    VkResult presented = vkQueuePresentKHR(vk.queue, &info);
    TIMELINE_END("to the display");
@@ -427,7 +303,7 @@ index fb102ce..ae90c79 100644
  }
  
  static void show_between(uint64_t when) {
-@@ -2102,6 +2165,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
+@@ -2124,6 +2165,10 @@ static int picture_between(const GxRectangle *from, float how_far, uint64_t due)
  }
  
  static void present(const GxRectangle *from) {
@@ -438,7 +314,7 @@ index fb102ce..ae90c79 100644
    closeup_give_up("the picture was shown");
    // Until the window appears (window.c), pictures only count their draws and aren't shown:
    // the window is hidden, and showing them would hold the game to the display's pace.
-@@ -2169,7 +2236,7 @@ static void present(const GxRectangle *from) {
+@@ -2191,7 +2236,7 @@ static void present(const GxRectangle *from) {
    VkResult acquired = vk.swapchain && !unshown ? vkAcquireNextImageKHR(vk.device, vk.swapchain, ACQUIRE_TIMEOUT_NS, frame->image_ready, VK_NULL_HANDLE, &image_index) : VK_NOT_READY;
    TIMELINE_END("window picture");
    int showing = acquired == VK_SUCCESS || acquired == VK_SUBOPTIMAL_KHR;
@@ -447,29 +323,8 @@ index fb102ce..ae90c79 100644
    if (showing) {
      vk_window_test_stall(frame->draw);
      blit_to_window(frame->draw, image_index, from);
-@@ -2787,7 +2854,7 @@ static int closeup_draw(int primitive, int count) {
-   VkViewport seen = {viewport_given.x * times, (viewport_given.y + viewport_given.height) * times, viewport_given.width * times, -viewport_given.height * times,
-                      viewport_given.depth_near, viewport_given.depth_far};
-   VkRect2D whole = {{0, 0}, {(uint32_t)closeup.size, (uint32_t)closeup.size}};
--  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 1));
-+  set_draw_pipeline(commands, 1);
-   set_viewport_and_scissor(commands, &seen, &whole);
-   bind_maps(commands);
-   if (box.set && !box.bound) {
-diff --git a/recomp/runtime/gx_vulkan.h b/recomp/runtime/gx_vulkan.h
-index 2493ab3..48cb6ce 100644
---- a/recomp/runtime/gx_vulkan.h
-+++ b/recomp/runtime/gx_vulkan.h
-@@ -174,6 +174,7 @@ typedef struct { uint8_t from, words; } VkVertexRun;
- typedef struct { uint32_t stride, run_count; VkVertexRun runs[MOST_VERTEX_RUNS]; } VkVertexPacking;
- const VkVertexPacking *vk_shader_packing(GxShader shader);
- // For the picture, or with `shadow` for a shadow drawn apart (vk.shadow_pass).
-+int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]);
- VkPipeline vk_pipeline_find(GxShader shader, const GxRenderState *state, int shadow);
- void vk_pipelines_resample(void);  // After vk.samples or vk.samples_alpha changed, with the card idle.
- void vk_stages_prepare(int count, const int *kinds, const char *const *texts);  // On every core.
 diff --git a/recomp/runtime/gx_vulkan_device.c b/recomp/runtime/gx_vulkan_device.c
-index 119cd95..ff9fcfb 100644
+index 3a0bb1e..ff9fcfb 100644
 --- a/recomp/runtime/gx_vulkan_device.c
 +++ b/recomp/runtime/gx_vulkan_device.c
 @@ -4,6 +4,9 @@
@@ -491,21 +346,6 @@ index 119cd95..ff9fcfb 100644
    if (best == 2) fprintf(stderr, "vulkan: only Microsoft's Vulkan through Direct3D 12 is here, which may stop in the first stage: install the graphics card's own driver\n");
  }
  
-@@ -203,11 +208,11 @@ void vk_create_device(void) {
-   }
-   VkPhysicalDeviceFeatures available, wanted = {0};
-   vkGetPhysicalDeviceFeatures(vk.physical, &available);
--  // Blending reads a second shader output. Without it, a constant output alpha also
--  // changes the blend, which only a few effects use.
-+  // Blending reads a second shader output. Without it, see vk_state_parts.
-   wanted.dualSrcBlend = available.dualSrcBlend;
-   vk.dual_source = available.dualSrcBlend == VK_TRUE;
--  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so constant alpha will blend slightly wrong\n");
-+  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so what blends by one alpha and stores another is drawn in two parts\n");
-+  gx_one_output = !vk.dual_source;
-   // The bounding box: each pixel drawn widens it, from the shader.
-   wanted.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
-   vk.bounding_box = available.fragmentStoresAndAtomics == VK_TRUE;
 @@ -599,12 +604,38 @@ int vk_swapchain_matches_window(void) {
    return !width || !height || (vk.swap_window_width == width && vk.swap_window_height == height);
  }
@@ -632,82 +472,10 @@ index 119cd95..ff9fcfb 100644
    buffers[count++] = frame->draw;
    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 diff --git a/recomp/runtime/gx_vulkan_pipeline.c b/recomp/runtime/gx_vulkan_pipeline.c
-index ea80af3..203da39 100644
+index ae429db..203da39 100644
 --- a/recomp/runtime/gx_vulkan_pipeline.c
 +++ b/recomp/runtime/gx_vulkan_pipeline.c
-@@ -384,7 +384,7 @@ void vk_pipelines_start(const GxAttribute *attributes, int attribute_count, size
- // A stage already compiled, in this run or an earlier one, is found by its text's hash.
- // The hash covers the prefix too, so a change to it or to the device's features is a new stage.
- static size_t full_text(char *source, size_t size, const char *text) {
--  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\n", text);
-+  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\nlayout(constant_id = 0) const int blends_by_alpha = 0;\n", text);
-   if (bytes >= size) {
-     fprintf(stderr, "shader: text too long\n");
-     exit(9);
-@@ -562,6 +562,30 @@ static VkBlendFactor blend_factor(int which) {
-   return factors[which];
- }
- 
-+// Without a second shader output, a draw that blends by its own alpha and stores a fixed one is made
-+// in two parts: first the fixed alpha alone, wherever the draw lands, and then the color, which
-+// leaves the alpha be. In that order because the color's part may write the depth both are tested
-+// against. A fixed alpha of 0 needs one part: blending gives it, as none of the new and none of the
-+// old. Sonic Unleashed draws most of its scenes this way. Returns how many parts, 1 being the state.
-+int gx_one_output;
-+static int blends_by_second(const GxRenderState *s) {
-+  const int first = GX_FACTOR_SOURCE1_ALPHA, other = GX_FACTOR_INVERSE_SOURCE1_ALPHA;
-+  return s->blend_on && s->color_write && (s->blend_source == first || s->blend_source == other || s->blend_target == first || s->blend_target == other);
-+}
-+int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]) {
-+  parts[0] = *state;
-+  if (!gx_one_output || !state->alpha_write || state->blend_source_alpha != GX_FACTOR_ONE || !blends_by_second(state)) return 1;
-+  if (!stored_alpha) {
-+    parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
-+    return 1;
-+  }
-+  parts[1] = *state;
-+  parts[1].alpha_write = 0;
-+  parts[0].blend_on = parts[0].blend_subtract = parts[0].blend_subtract_alpha = parts[0].color_write = parts[0].depth_write = 0;
-+  parts[0].blend_source = parts[0].blend_target = parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
-+  return 2;
-+}
-+
- enum { FOR_SHADOW = 0 };  // In place of a number of samples.
- 
- static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
-@@ -578,10 +602,15 @@ static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
-   uint32_t vertex_stage = stage_find(key->vertex) - 1;
-   VkShaderModule vertex = stages[vertex_stage].module, fragment = stages[stage_find(key->fragment) - 1].module;
-   const Layout *layout = layout_of(vertex_stage);
-+  // The one output's alpha is the stages' where the color blends by it, and the fixed one elsewhere.
-+  static const int32_t yes = 1;
-+  static const VkSpecializationMapEntry entry = {0, 0, sizeof yes};
-+  static const VkSpecializationInfo by_alpha = {1, &entry, sizeof yes, &yes};
-   VkVertexInputBindingDescription binding = {0, layout->packing.stride, VK_VERTEX_INPUT_RATE_VERTEX};
-   VkPipelineShaderStageCreateInfo stage_info[2] = {
-     {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
--    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
-+    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
-+     .pSpecializationInfo = gx_one_output && blends_by_second(state) ? &by_alpha : 0},
-   };
-   VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-                                                 .vertexBindingDescriptionCount = layout->attribute_count ? 1 : 0, .pVertexBindingDescriptions = &binding,
-@@ -693,7 +722,13 @@ static VkPipeline vk_pipeline_find_new(GxShader shader, const GxRenderState *sta
-   return *pipeline;
- }
- 
--void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) { vk_pipeline_find(shader, state, 0); }
-+void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) {
-+  GxRenderState parts[2];
-+  for (int stored = 0; stored < 2; stored++) {
-+    const int count = vk_state_parts(state, stored, parts);
-+    for (int i = 0; i < count; i++) vk_pipeline_find(shader, &parts[i], 0);
-+  }
-+}
- 
- // Many pipelines at once, on as many workers as there are cores, up to 8, for the start.
- // Each is built from its key alone, and Vulkan's pipeline cache takes several threads, so
-@@ -736,6 +771,15 @@ static int build_many(PipelineKey *keys, int count, int write_down) {
+@@ -771,6 +771,15 @@ static int build_many(PipelineKey *keys, int count, int write_down) {
    long cores = sysconf(_SC_NPROCESSORS_ONLN);
    int workers = cores < 1 ? 1 : cores > MOST_WORKERS ? MOST_WORKERS : (int)cores;
    if (workers > wanted) workers = wanted;
@@ -723,34 +491,6 @@ index ea80af3..203da39 100644
    pthread_t threads[MOST_WORKERS];
    for (int i = 0; i < workers; i++) pthread_create(&threads[i], 0, build_batch, 0);
    for (int i = 0; i < workers; i++) pthread_join(threads[i], 0);
-@@ -772,13 +816,22 @@ void vk_pipelines_resample(void) {
- }
- 
- void vk_pipelines_prepare(int count, const GxShader *shaders_used, const GxRenderState *states) {
--  PipelineKey *keys = calloc((size_t)count + 1, sizeof *keys);
-+  PipelineKey *keys = calloc((size_t)count * 3 + 1, sizeof *keys);
-+  int wanted = 0;
-   for (int i = 0; i < count; i++) {
--    keys[i].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
--    keys[i].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
--    keys[i].state = states[i];
-+    GxRenderState parts[2];
-+    // Whether the fixed alpha will be 0 isn't known yet, so both ways are made ready.
-+    for (int stored = 0; stored <= gx_one_output; stored++) {
-+      const int several = vk_state_parts(&states[i], stored, parts);
-+      for (int k = 0; k < several; k++) {
-+        keys[wanted].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
-+        keys[wanted].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
-+        keys[wanted++].state = parts[k];
-+      }
-+      if (several == 1 && !stored && !memcmp(&parts[0], &states[i], sizeof parts[0])) break;  // The same both ways.
-+    }
-   }
--  build_many(keys, count, 1);
-+  build_many(keys, wanted, 1);
-   free(keys);
- }
- 
 diff --git a/recomp/runtime/hardware.c b/recomp/runtime/hardware.c
 index 5e78994..120ecb3 100644
 --- a/recomp/runtime/hardware.c
@@ -856,10 +596,10 @@ index 705a09c..cd855a9 100644
    static Kept kept[KEPT];
    static int count;
 diff --git a/recomp/runtime/main.c b/recomp/runtime/main.c
-index 7583bca..9823b55 100644
+index 6925d12..9673e02 100644
 --- a/recomp/runtime/main.c
 +++ b/recomp/runtime/main.c
-@@ -36,6 +36,7 @@
+@@ -37,6 +37,7 @@
  #include "profile.h"
  #include "title.h"
  #include "net.h"
@@ -867,7 +607,7 @@ index 7583bca..9823b55 100644
  
  #ifndef _WIN32
  Cpu cpu;
-@@ -107,6 +108,7 @@ void guest_fatal(void) {
+@@ -108,6 +109,7 @@ void guest_fatal(void) {
  static Boot boot;
  
  static void *run(void *unused) {
@@ -900,11 +640,11 @@ index 9b53250..da4a418 100644
  int watch_fault(uint64_t offset);
 +void watch_thread_start(void);  // First thing on each thread that uses the game's memory (guest_memory.c).
 diff --git a/recomp/runtime/options_menu.c b/recomp/runtime/options_menu.c
-index f0e9892..5dfadfd 100644
+index 4cae3af..e9b19fc 100644
 --- a/recomp/runtime/options_menu.c
 +++ b/recomp/runtime/options_menu.c
-@@ -29,6 +29,10 @@
- #include "savestate.h"
+@@ -31,6 +31,10 @@
+ #include "texture_pack.h"
  #include "timeline.h"
  #include "window_options.h"
 +#ifdef __ANDROID__
@@ -914,7 +654,7 @@ index f0e9892..5dfadfd 100644
  
  #define state options_state
  
-@@ -39,6 +43,15 @@ enum { TABS = 4, NO_ROW = -1 };
+@@ -42,6 +46,15 @@ enum { PAGE_KEYS = 1, PAGE_PACKS };
  // The screen is gone once the title misses calling for this long.
  static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS = 300000000ull, MAP_LEAVE_NS = 180000000ull, MAP_BUSY_NS = 3000000000ull, REPEAT_AFTER_NS = 380000000ull, REPEAT_NS = 90000000ull;
  
@@ -930,15 +670,15 @@ index f0e9892..5dfadfd 100644
  static const OptionRow tab_rows[TABS][24] = {
    {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
    {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
-@@ -46,6 +59,7 @@ static const OptionRow tab_rows[TABS][24] = {
-   {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
+@@ -53,6 +66,7 @@ static const OptionRow tab_rows[TABS][24] = {
+    HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
     ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
  };
 +#endif
  static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
- enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 48 };
+ enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 72 };
  
-@@ -131,14 +145,23 @@ static const struct { int style, older; const char *name; } icon_sets[] = {
+@@ -143,14 +157,23 @@ static const struct { int style, older; const char *name; } icon_sets[] = {
    {PAD_ICONS_XBOX, 0, "XBOX"}, {PAD_ICONS_PLAYSTATION, 0, "PLAYSTATION 5"}, {PAD_ICONS_PLAYSTATION, 1, "PLAYSTATION 4"},
    {PAD_ICONS_SWITCH, 0, "NINTENDO PRO"}, {PAD_ICONS_SWITCH, 1, "WII CLASSIC"}, {PAD_ICONS_KEYBOARD, 0, 0},
  };
@@ -963,7 +703,7 @@ index f0e9892..5dfadfd 100644
  static int format_place(void) {
    for (int i = 0; i < FORMATS; i++) if (formats[i] == state.format) return i;
    return 0;
-@@ -195,7 +218,15 @@ static Value value_of(const Item *item) {
+@@ -266,7 +289,15 @@ static Value value_of(const Item *item) {
    case ROW_BATTLE: v.check = state.battle_music || !state.werehog; break;
    case ROW_EFFECTS: v.level = state.effects * 10; break;
    case ROW_CHANNELS: plain = game_byte(GAME_CHANNELS) ? say(game_byte(GAME_CHANNELS) != 2 ? SAY_STEREO : state.headphones ? SAY_HEADPHONES : SAY_SURROUND) : "MONO"; break;
@@ -979,10 +719,10 @@ index f0e9892..5dfadfd 100644
    case ROW_WINDOW: {
      int width, height;
      if (window_fullscreen()) window_full_size(state.full_height, &width, &height);
-@@ -217,9 +248,10 @@ static Value value_of(const Item *item) {
-   case ROW_ALPHA: v.check = state.samples && state.samples_alpha; break;
+@@ -289,9 +320,10 @@ static Value value_of(const Item *item) {
    case ROW_SMOOTH: v.check = state.smooth; break;
    case ROW_TEXTURES: if (state.textures) snprintf(v.text, sizeof v.text, "%dx", 1 << state.textures); else plain = say(SAY_ORIGINAL); break;
+   case ROW_PACK: if (state.pack_on && packs_used > 1) snprintf(v.text, sizeof v.text, "%d PACKS", packs_used); else if (state.pack_on && packs_used) pack_name(packs[0], v.text, sizeof v.text); else plain = say(SAY_NO); break;
 -  case ROW_SHADOWS: if (state.shadows) snprintf(v.text, sizeof v.text, "%d", options_shadow_size(state.shadows)); else plain = say(SAY_ORIGINAL); break;
 +  case ROW_SHADOWS: if (state.shadows < 0) plain = say(SAY_NO); else if (state.shadows) snprintf(v.text, sizeof v.text, "%d", options_shadow_size(state.shadows)); else plain = say(SAY_ORIGINAL); break;
    case ROW_GI: plain = say(state.light ? SAY_BICUBIC : SAY_BILINEAR); break;
@@ -991,7 +731,7 @@ index f0e9892..5dfadfd 100644
    case ROW_FILMS: plain = say(state.films ? SAY_FILMS_IMPROVED : SAY_ORIGINAL); break;
    case ROW_SHARPNESS: v.level = state.sharpness * 10; break;
    case ROW_CONTRAST: snprintf(v.text, sizeof v.text, "%d%%", state.contrast * 10); break;
-@@ -324,7 +356,7 @@ static int change(OptionRow row, int step, int round) {
+@@ -396,7 +428,7 @@ static int change(OptionRow row, int step, int round) {
      if ((to != 0) != surround) ask(OPTIONS_ASKS_CHANNELS + (to ? 2 : 1));
      break;
    }
@@ -1000,7 +740,7 @@ index f0e9892..5dfadfd 100644
      to = (state.preset + PRESETS - 1) % PRESETS;
      if (!stepped(&to, step, 0, PRESETS - 1, round)) return 0;
      options_preset_set((to + 1) % PRESETS);
-@@ -343,24 +375,42 @@ static int change(OptionRow row, int step, int round) {
+@@ -415,15 +447,32 @@ static int change(OptionRow row, int step, int round) {
    case ROW_SCALE: if (!change_scale(step, round)) return 0; break;
    case ROW_FULLSCREEN: state.fullscreen = !window_fullscreen(); window_request_fullscreen(state.fullscreen); break;
    case ROW_VSYNC: state.vsync = !state.vsync; options_vsync_changed(); break;
@@ -1034,9 +774,10 @@ index f0e9892..5dfadfd 100644
      if (!stepped(&state.samples, step, 0, to, round)) return 0;
      gx_samples_wanted = 1 << state.samples;
      break;
-   case ROW_ALPHA: state.samples_alpha = !state.samples_alpha; gx_samples_alpha = state.samples_alpha; break;
-   case ROW_SMOOTH: state.smooth = !state.smooth; break;
-   case ROW_TEXTURES: if (!stepped(&state.textures, step, 0, MOST_TEXTURES, round)) return 0; break;
+@@ -440,9 +489,10 @@ static int change(OptionRow row, int step, int round) {
+     if (!packs_used) return 0;
+     state.pack_on = !state.pack_on, options_pack_changed();
+     break;
 -  case ROW_SHADOWS: if (!stepped(&state.shadows, step, 0, MOST_SHADOWS, round)) return 0; gx_copy_shadow_size(options_shadow_size(state.shadows)); break;
 +  case ROW_SHADOWS: if (!stepped(&state.shadows, step, LEAST_SHADOWS, MOST_SHADOWS, round)) return 0; gx_copy_shadow_size(options_shadow_size(state.shadows)); break;
    case ROW_GI: state.light = !state.light; gx_light_bicubic = state.light; break;
@@ -1045,7 +786,7 @@ index f0e9892..5dfadfd 100644
    case ROW_FILMS: state.films = !state.films; gx_film_improved = state.films; break;
    case ROW_SHARPNESS: if (!stepped(&state.sharpness, step, 0, 10, round)) return 0; break;
    case ROW_CONTRAST: if (!stepped(&state.contrast, step, 5, 15, round)) return 0; break;
-@@ -370,7 +420,7 @@ static int change(OptionRow row, int step, int round) {
+@@ -452,7 +502,7 @@ static int change(OptionRow row, int step, int round) {
    case ROW_COUNTER: state.counter = !state.counter; break;
    case ROW_RESET:
      if (!round) return 0;  // Only by pressing A.
@@ -1054,16 +795,16 @@ index f0e9892..5dfadfd 100644
      state.brightness = state.contrast = state.saturation = 10;
      state.blur = state.films = gx_film_improved = 1;
      gx_copy_shadow_size(0);
-@@ -477,7 +527,7 @@ static int mouse_uses(int accept) {
+@@ -561,7 +611,7 @@ static int mouse_uses(int accept) {
    if (over == NO_ROW) return 1;  // On nothing: the press isn't the chosen row's.
    *chosen() = over;
    Area value = value_area(over - *top());
--  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET)
-+  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET && all[over].row != ROW_REPORT && all[over].row != ROW_MOVE)
+-  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && all[over].row != ROW_PACK && !all[over].reset && all[over].row != ROW_RESET)
++  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && all[over].row != ROW_PACK && !all[over].reset && all[over].row != ROW_RESET && all[over].row != ROW_REPORT && all[over].row != ROW_MOVE)
      use(x < value.x + value.w / 2 ? -1 : 1, 0);
    else use(0, 1);
    return 1;
-@@ -675,7 +725,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+@@ -759,7 +809,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
    Area r = right_panel();
    float x = r.x + r.w / 2, y = r.y + 22 + 119, s = 1;
    if (item->row == OPTION_ROWS) { draw_balloon(c, x, y, s, menu.listening == 1 ? "?" : v->text); return; }
@@ -1072,7 +813,7 @@ index f0e9892..5dfadfd 100644
    if (item->row == ROW_ICONS) {
      int width, height;
      const uint8_t *picture = pad_pictures_of(pad_icons_set(pad_icons_style_now()), &width, &height);
-@@ -692,7 +742,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
+@@ -776,7 +826,7 @@ static void draw_figure(UiCanvas *c, const Item *item, const Value *v) {
      return;
    }
    float shape = item->row != ROW_ASPECT ? 0 : state.format == VIDEO_FORMAT_4_3 ? 4.0f / 3 : 16.0f / 9;
@@ -1081,24 +822,24 @@ index f0e9892..5dfadfd 100644
    draw_screen(c, x, y - 4, s, item->row == ROW_COUNTER ? "60" : texts ? v->text : item->row == ROW_FULLSCREEN ? "[  ]" : 0, shape);
  }
  
-@@ -785,7 +835,11 @@ static int draw(void) {
+@@ -871,7 +921,11 @@ static int draw(void) {
      draw_figure(c, item, &value);
      Area p = right_panel();
      float y = p.y + 296;
--    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
+-    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : item->pack ? say(SAY_PACKS_ABOUT) : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
 +    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(
 +#ifdef __ANDROID__
 +      state.preset == PRESET_LOW ? SAY_LOW_ABOUT :
 +#endif
-+      state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : state.preset == PRESET_ULTRA ? SAY_PRESET_ULTRA_ABOUT : SAY_BALANCED_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
++      state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : state.preset == PRESET_ULTRA ? SAY_PRESET_ULTRA_ABOUT : SAY_BALANCED_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : item->pack ? say(SAY_PACKS_ABOUT) : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
      y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
-     if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
-     if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
+     if (item->row == ROW_PACK || item->pack) {
+       static const OptionSay what[] = {[TEXTURE_PACK_READING] = SAY_PACK_READING, [TEXTURE_PACK_READY] = SAY_PACK_COUNT, [TEXTURE_PACK_EMPTY] = SAY_PACK_EMPTY, [TEXTURE_PACK_MISSING] = SAY_PACK_MISSING, [TEXTURE_PACK_UNREADABLE] = SAY_PACK_UNREADABLE};
 diff --git a/recomp/runtime/options_state.h b/recomp/runtime/options_state.h
-index f033d41..bbd4c83 100644
+index 4fb0d21..7956c50 100644
 --- a/recomp/runtime/options_state.h
 +++ b/recomp/runtime/options_state.h
-@@ -6,16 +6,24 @@
+@@ -7,16 +7,24 @@
  #include "video_menu.h"
  
  // How finely shadows are drawn, by its step in the menu: 0 for the Wii's way, then 512 to 8192.
@@ -1126,7 +867,7 @@ index f033d41..bbd4c83 100644
  } OptionsLooks;
  
  typedef struct {
-@@ -37,11 +45,16 @@ typedef struct {
+@@ -38,6 +46,7 @@ typedef struct {
    int headphones;                          // 1 for the surround sound made for headphones (binaural.c), beside the game's own setting.
    int battle_music;                        // 0 for the Werehog's common fights without their own music (game_sound.c).
    int quick_ps2;                           // 1 for quick-time events that ask for the PlayStation 2 version's buttons (pad_ps2.c).
@@ -1134,8 +875,10 @@ index f033d41..bbd4c83 100644
    int films;                               // 1 for the cutscenes' videos enlarged with more care (gx_film_improved).
    // The picture as it goes to the window: its shape, and what gx_vulkan_post.c does to it.
    int format, smooth, sharpness, brightness, contrast, saturation, lines;  // In tenths; brightness, contrast and saturation leave it as it is at 10.
-   int textures;                            // The least anisotropic filtering, as a power of two: 0 leaves the game's.
+@@ -45,6 +54,10 @@ typedef struct {
    int counter;
+   char pack[TEXTURE_PACKS_ROOM];           // The texture packs chosen, the first before the rest, as texture_pack_choose takes them. Kept while they are off.
+   int pack_on;
 +#ifdef __ANDROID__
 +  int speed;                               // 1 to ask Android for more speed (port/velocidad.c).
 +  int touch;                               // How clearly the buttons on the screen are seen, 0 to 2.
@@ -1144,7 +887,7 @@ index f033d41..bbd4c83 100644
    int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
    int japanese_voices, no_subtitles;
 diff --git a/recomp/runtime/options_words.c b/recomp/runtime/options_words.c
-index 5b1825f..f2a61f3 100644
+index ce5f548..45f0391 100644
 --- a/recomp/runtime/options_words.c
 +++ b/recomp/runtime/options_words.c
 @@ -27,6 +27,14 @@ const RowWords row_words[OPTION_ROWS] = {
@@ -1202,7 +945,7 @@ index 5b1825f..f2a61f3 100644
    [ROW_BRIGHTNESS] = {{"明るさ", "Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
      {"画面の明るさです。100%がゲーム本来の明るさです。", "How bright the picture is. 100% is the game's own.", "Luminosité de l'image. 100 % est celle du jeu.",
       "Helligkeit des Bildes. 100 % ist die des Spiels.", "Luminosità dell'immagine. 100% è quella del gioco.", "El brillo de la imagen. 100% es el propio del juego."}},
-@@ -146,8 +166,8 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -153,8 +173,8 @@ const RowWords row_words[OPTION_ROWS] = {
  
    [HEAD_SHADOWS] = {{"影と光", "Shadows and Lighting", "Ombres et éclairage", "Schatten und Licht", "Ombre e luci", "Sombras e iluminación"}, {0}},
    [ROW_SHADOWS] = {{"影の解像度", "Shadow Resolution", "Résolution des ombres", "Schattenauflösung", "Risoluzione ombre", "Resolución de sombras"},
@@ -1213,7 +956,7 @@ index 5b1825f..f2a61f3 100644
    [ROW_GI] = {{"GIフィルタ", "GI Filtering", "Filtrage de la GI", "GI-Filterung", "Filtro GI", "Filtrado de GI"},
      {"背景に焼き込まれた光と影のぼかし方です。", "How the light and shade kept in the scenery are smoothed.", "Lissage de la lumière et des ombres du décor.",
       "Wie Licht und Schatten der Umgebung geglättet werden.", "Come vengono sfumate luci e ombre dello scenario.", "Cómo se suavizan la luz y la sombra guardadas en el escenario."}},
-@@ -160,6 +180,10 @@ const RowWords row_words[OPTION_ROWS] = {
+@@ -167,6 +187,10 @@ const RowWords row_words[OPTION_ROWS] = {
       "Die Unschärfe beim Boost. Verbessert folgt der Kamera und lässt Sonic scharf. Für den modernen Sonic.",
       "La sfocatura durante il turbo. Migliorata segue la telecamera e lascia nitido Sonic. Per il Sonic moderno.",
       "El desenfoque al usar el turbo. Mejorado sigue a la cámara y deja nítido a Sonic. Funciona con el Sonic moderno."}},
@@ -1224,7 +967,7 @@ index 5b1825f..f2a61f3 100644
    [ROW_FILMS] = {{"ムービー", "Cutscenes", "Cinématiques", "Zwischensequenzen", "Filmati", "Cinemáticas"},
      {"ムービーの表示方法です。改良版は輪郭をなめらかでくっきり見せます。映像そのものは変わりません。",
       "How cutscene videos are enlarged. Enhanced makes edges smooth and sharp. The videos are the same.",
-@@ -230,12 +254,26 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
+@@ -237,12 +261,26 @@ const char *const says[SAY_COUNT][WORDS_LANGUAGES] = {
      "So nah wie möglich an der Wii: ihre Auflösung, 30 FPS und keine Verbesserungen.",
      "Il più vicino possibile alla Wii: la sua risoluzione, 30 FPS e nessun miglioramento.",
      "Lo más parecido a la Wii: su resolución, 30 FPS y sin mejoras gráficas."},
@@ -1252,7 +995,7 @@ index 5b1825f..f2a61f3 100644
    [SAY_CUSTOM] = {"カスタム", "CUSTOM", "PERSO", "EIGENE", "PERSONALIZZATA", "PROPIA"},
    [SAY_LATER] = {"この項目はまだ使えません。", "Not available yet.", "Pas encore disponible.", "Noch nicht verfügbar.", "Non ancora disponibile.", "Todavía no está disponible."},
 diff --git a/recomp/runtime/options_words.h b/recomp/runtime/options_words.h
-index 12e4107..54a1b53 100644
+index ed0c619..98aee43 100644
 --- a/recomp/runtime/options_words.h
 +++ b/recomp/runtime/options_words.h
 @@ -4,13 +4,13 @@
@@ -1266,7 +1009,7 @@ index 12e4107..54a1b53 100644
    HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS,
 -  HEAD_SCREEN, ROW_PRESET, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
 +  HEAD_SCREEN, ROW_PRESET, ROW_SPEED, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS,
-   HEAD_QUALITY, ROW_MSAA, ROW_ALPHA, ROW_SMOOTH, ROW_TEXTURES,
+   HEAD_QUALITY, ROW_MSAA, ROW_ALPHA, ROW_SMOOTH, ROW_TEXTURES, ROW_PACK,
    HEAD_SHADOWS, ROW_SHADOWS, ROW_GI,
 -  HEAD_EFFECTS, ROW_BLUR, ROW_FILMS,
 +  HEAD_EFFECTS, ROW_BLUR, ROW_REFLECTIONS, ROW_FILMS,
@@ -1277,11 +1020,11 @@ index 12e4107..54a1b53 100644
    SAY_SYSTEM, SAY_CONTROLS, SAY_AUDIO, SAY_VIDEO,  // The tabs, in order.
    SAY_CHANGE, SAY_SELECT, SAY_BACK, SAY_YES, SAY_NO, SAY_ORIGINAL, SAY_MODERN, SAY_IMPROVED, SAY_AUTO, SAY_MONO, SAY_STEREO, SAY_SURROUND, SAY_HEADPHONES,
    SAY_CONFIGURE, SAY_KEYBOARD, SAY_CUSTOM, SAY_LATER, SAY_KEYS_FOR, SAY_KEYS_ABOUT, SAY_KEYS_RESET, SAY_KEYS_RESET_ABOUT, SAY_PRESS, SAY_PRESS_ABOUT,
--  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_COUNT
-+  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_LOW, SAY_LOW_ABOUT, SAY_BALANCED, SAY_BALANCED_ABOUT, SAY_QUALITY, SAY_COUNT
+-  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT,
++  SAY_SONIC, SAY_WEREHOG, SAY_MENUS, SAY_BILINEAR, SAY_BICUBIC, SAY_FILMS_IMPROVED, SAY_SONIC_LOCKED, SAY_RESOLUTION, SAY_RESOLUTION_ABOUT, SAY_PRESET_CUSTOM, SAY_PRESET_WII_ABOUT, SAY_PRESET_ULTRA_ABOUT, SAY_LOW, SAY_LOW_ABOUT, SAY_BALANCED, SAY_BALANCED_ABOUT, SAY_QUALITY,
+   SAY_PACK_NONE, SAY_PACK_READING, SAY_PACK_COUNT, SAY_PACK_EMPTY, SAY_PACK_MISSING, SAY_PACK_UNREADABLE, SAY_PACKS_ABOUT, SAY_PACKS_OFF, SAY_COUNT
  } OptionSay;
  extern const char *const says[SAY_COUNT][WORDS_LANGUAGES];
- 
 diff --git a/recomp/runtime/pads.c b/recomp/runtime/pads.c
 index e466318..bf7e7ba 100644
 --- a/recomp/runtime/pads.c
@@ -1530,7 +1273,7 @@ index 04aa6fb..c2695de 100644
    float k = scale_of(canvas);
    UiTextStyle scaled = *asked;
 diff --git a/recomp/runtime/video_menu.c b/recomp/runtime/video_menu.c
-index a36363b..42c591c 100644
+index 15568fe..f20e6d2 100644
 --- a/recomp/runtime/video_menu.c
 +++ b/recomp/runtime/video_menu.c
 @@ -15,6 +15,9 @@
@@ -1543,7 +1286,7 @@ index a36363b..42c591c 100644
  #include "pad_icons.h"
  #include "loading_screen.h"
  #include "map_screens.h"
-@@ -29,6 +32,9 @@
+@@ -30,6 +33,9 @@
  
  pthread_mutex_t options_lock = PTHREAD_MUTEX_INITIALIZER;
  OptionsState options_state = {.frame_rate = 30, .volume = 10, .music = 10, .effects = 10, .vsync = 1, .scale_denominator = 1, .icons = PAD_ICONS_XBOX,
@@ -1553,7 +1296,7 @@ index a36363b..42c591c 100644
                                .battle_music = 1, .blur = 1, .films = 1, .brightness = 10, .contrast = 10, .saturation = 10};
  #define settings options_state
  #define lock options_lock
-@@ -103,9 +109,15 @@ static int werehog_360test;
+@@ -104,9 +110,15 @@ static int werehog_360test;
  int video_settings_quick_ps2(void) { return settings.quick_ps2; }
  int video_settings_werehog(void) { return settings.werehog && werehog_360test ? WEREHOG_360TEST : settings.werehog; }
  int video_settings_blur(void) { return settings.blur; }
@@ -1569,7 +1312,7 @@ index a36363b..42c591c 100644
  enum { LOOKS = sizeof(OptionsLooks) / sizeof(int) };
  
  static OptionsLooks looks_now(void) {
-@@ -113,7 +125,7 @@ static OptionsLooks looks_now(void) {
+@@ -114,7 +126,7 @@ static OptionsLooks looks_now(void) {
                          .format = settings.format, .smooth = settings.smooth, .sharpness = settings.sharpness, .brightness = settings.brightness,
                          .contrast = settings.contrast, .saturation = settings.saturation, .lines = settings.lines, .textures = settings.textures,
                          .samples = settings.samples, .samples_alpha = settings.samples_alpha, .light = settings.light, .shadows = settings.shadows,
@@ -1578,7 +1321,7 @@ index a36363b..42c591c 100644
  }
  
  static void looks_apply(const OptionsLooks *looks) {
-@@ -123,6 +135,7 @@ static void looks_apply(const OptionsLooks *looks) {
+@@ -124,6 +136,7 @@ static void looks_apply(const OptionsLooks *looks) {
    settings.sharpness = looks->sharpness; settings.brightness = looks->brightness; settings.contrast = looks->contrast; settings.saturation = looks->saturation;
    settings.lines = looks->lines; settings.textures = looks->textures; settings.samples = looks->samples; settings.samples_alpha = looks->samples_alpha;
    settings.light = looks->light; settings.shadows = looks->shadows; settings.blur = looks->blur; settings.films = looks->films;
@@ -1586,7 +1329,7 @@ index a36363b..42c591c 100644
    if (scaled) options_scale_changed();
    options_frame_rate_changed();
    gx_copy_shadow_size(options_shadow_size(settings.shadows));
-@@ -131,18 +144,19 @@ static void looks_apply(const OptionsLooks *looks) {
+@@ -132,18 +145,19 @@ static void looks_apply(const OptionsLooks *looks) {
  
  // The values as the file has them, held within what each can be.
  static int looks_read(const char *text, OptionsLooks *looks) {
@@ -1611,7 +1354,7 @@ index a36363b..42c591c 100644
    return 1;
  }
  
-@@ -152,6 +166,19 @@ void options_preset_set(int preset) {
+@@ -153,6 +167,19 @@ void options_preset_set(int preset) {
    OptionsLooks looks = settings.own;
    if (preset == PRESET_WII) {
      looks = (OptionsLooks){.frame_rate = 30, .scale_numerator = 1, .scale_denominator = 1, .format = VIDEO_FORMAT_ORIGINAL, .brightness = 10, .contrast = 10, .saturation = 10};
@@ -1631,7 +1374,7 @@ index a36363b..42c591c 100644
    } else if (preset == PRESET_ULTRA) {  // The shape, colors and sharpness are taste rather than quality: they stay the player's.
      looks.frame_rate = OPTIONS_MOST_FPS, looks.lines = 0, looks.textures = MOST_TEXTURES, looks.shadows = MOST_SHADOWS;
      looks.smooth = looks.samples_alpha = looks.light = looks.blur = looks.films = 1;
-@@ -181,13 +208,23 @@ void video_settings_load(void) {
+@@ -182,13 +209,23 @@ void video_settings_load(void) {
      while (fgets(line, sizeof line, file)) {
        int value;
        // pantalla_completa isn't read: the game always starts over the whole screen.
@@ -1656,15 +1399,15 @@ index a36363b..42c591c 100644
        else if (sscanf(line, "resolucion_de_sombras = %d", &value) == 1) { for (settings.shadows = 0; settings.shadows < MOST_SHADOWS && options_shadow_size(settings.shadows) < value;) settings.shadows++; }
        else if (sscanf(line, "antialiasing_msaa = %d", &value) == 1) { for (settings.samples = 0; settings.samples < 3 && 1 << settings.samples < value;) settings.samples++; }
        else if (sscanf(line, "antialiasing_transparencias = %d", &value) == 1) settings.samples_alpha = value != 0;
-@@ -208,6 +245,7 @@ void video_settings_load(void) {
+@@ -209,6 +246,7 @@ void video_settings_load(void) {
        else if (sscanf(line, "auriculares_envolvente = %d", &value) == 1) settings.headphones = value != 0;
        else if (sscanf(line, "musica_de_combate = %d", &value) == 1) settings.battle_music = value != 0;
        else if (sscanf(line, "qte_de_ps2 = %d", &value) == 1) settings.quick_ps2 = value != 0;
 +      else if (sscanf(line, "reflejos_en_el_agua = %d", &value) == 1) settings.no_reflections = value == 0;
        else if (sscanf(line, "cinematicas_mejoradas = %d", &value) == 1) settings.films = value != 0;
-       else if (!strncmp(line, "selector_partidas = ", 20)) save_select_original = !strncmp(line + 20, "original", 8);
-       else if (sscanf(line, "werehog_moderno = %d", &value) == 1) settings.werehog = value ? WEREHOG_MODERN : WEREHOG_ORIGINAL;
-@@ -224,7 +262,7 @@ void video_settings_load(void) {
+       else if (!strncmp(line, "pack_de_texturas = ", 19)) snprintf(settings.pack, sizeof settings.pack, "%.*s", (int)strcspn(line + 19, "\r\n"), line + 19);
+       else if (sscanf(line, "pack_de_texturas_activo = %d", &value) == 1) settings.pack_on = value != 0;
+@@ -227,7 +265,7 @@ void video_settings_load(void) {
        } else if (key_map_read(line)) continue;
        else {
          int numerator, denominator = 1;
@@ -1673,7 +1416,7 @@ index a36363b..42c591c 100644
              && numerator <= 5 * denominator) {
            settings.scale_numerator = numerator, settings.scale_denominator = denominator;
            gx_scale_choose(numerator, denominator);
-@@ -255,14 +293,17 @@ void options_save(void) {
+@@ -259,14 +297,17 @@ void options_save(void) {
    fprintf(file, "formato_de_imagen = %d\nsuavizar_bordes = %d\nfiltro_de_texturas = %d\nnitidez = %d\nbrillo = %d\ncontraste = %d\n", settings.format,
            settings.smooth, settings.textures ? 1 << settings.textures : 0, settings.sharpness * 10, settings.brightness * 10, settings.contrast * 10);
    fprintf(file, "saturacion = %d\nlineas_de_tv = %d\ncontador_de_fps = %d\nresolucion_de_sombras = %d\n", settings.saturation * 10, settings.lines * 10,
@@ -1692,9 +1435,9 @@ index a36363b..42c591c 100644
 +  fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\nreflejos_en_el_agua = %d\n", settings.werehog, settings.films, !settings.no_reflections);
    fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\nmusica_de_combate = %d\n", settings.headphones, settings.quick_ps2, settings.battle_music);
    fprintf(file, "selector_partidas = %s\n", save_select_original ? "original" : "nuevo");
-   if (werehog_360test) fprintf(file, "werehog_360test = 1\n");
+   if (*settings.pack) fprintf(file, "pack_de_texturas = %s\npack_de_texturas_activo = %d\n", settings.pack, settings.pack_on);
 diff --git a/recomp/runtime/video_menu.h b/recomp/runtime/video_menu.h
-index b535421..edf5f02 100644
+index b766953..3e012c4 100644
 --- a/recomp/runtime/video_menu.h
 +++ b/recomp/runtime/video_menu.h
 @@ -18,6 +18,8 @@ int video_settings_super(void);       // Whether he can change into Super Sonic.

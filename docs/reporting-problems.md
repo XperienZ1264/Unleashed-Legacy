@@ -47,7 +47,7 @@ The logs are in the `logs` folder, inside the folder where you installed the gam
 ## What to write
 
 ```text
-Version: (for example, 1.5.0 for Windows, or Android beta 5.1)
+Version: (for example, 1.6.0 for Windows, or Android beta 5.1)
 Device: (phone model, or processor, memory, graphics card and driver version)
 Where it happens: (stage, boss, town or menu)
 What I was doing:

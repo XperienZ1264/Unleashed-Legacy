@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #endif
 
+#include "texture_dump.h"
 #include "audio.h"
 #include "dsp.h"
 #include "console.h"
@@ -230,6 +231,7 @@ static uint64_t console_start_argument(int count, char **arguments) {
 
 int main(int count, char **arguments) {
   if (count == 2 && !strcmp(arguments[1], "--check-processor")) return 0;  // The installer asks: check_processor let it get here.
+  if (count >= 4 && !strcmp(arguments[1], "--extract-textures")) return texture_dump(arguments[2], arguments[3], count > 4 && !strcmp(arguments[4], "en"));
   // On the Mac, submitting can wait up to a second for the window to free a picture.
   // MoltenVK does that on its own thread with this off, so the game never stalls on it.
   // It reads this as it loads, which is before any window exists, so it's set first.

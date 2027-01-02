@@ -174,6 +174,7 @@ typedef struct { uint8_t from, words; } VkVertexRun;
 typedef struct { uint32_t stride, run_count; VkVertexRun runs[MOST_VERTEX_RUNS]; } VkVertexPacking;
 const VkVertexPacking *vk_shader_packing(GxShader shader);
 // For the picture, or with `shadow` for a shadow drawn apart (vk.shadow_pass).
+int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]);
 VkPipeline vk_pipeline_find(GxShader shader, const GxRenderState *state, int shadow);
 void vk_pipelines_resample(void);  // After vk.samples or vk.samples_alpha changed, with the card idle.
 void vk_stages_prepare(int count, const int *kinds, const char *const *texts);  // On every core.

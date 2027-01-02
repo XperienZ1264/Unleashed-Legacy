@@ -115,7 +115,7 @@ static GxShader shader_in_use, clear_shader;
 static GxRenderState state_in_use;
 static VkViewport viewport_wanted, viewport_set;
 static VkRect2D scissor_wanted, scissor_set;
-static VkPipeline pipeline_set;
+static VkPipeline pipeline_set, pipeline_before;  // The last is for a draw's first part, if it has two (vk_state_parts).
 static GxTexture *blank_texture;
 static Binding bindings[MAX_TEXTURE_MAPS];
 static VkDescriptorImageInfo maps_set[MAX_TEXTURE_MAPS];
@@ -130,6 +130,15 @@ static VkBuffer index_buffer_bound, vertex_buffer_bound;
 // in the order and with the turn each strip's would have, and drawn once. Anything else
 // recorded first sends the strips gathered so far.
 static struct { int open; int32_t first, next; VkDeviceSize index_at; uint32_t indices; } run;
+// A draw is recorded once for each of its parts, and the pipeline set is its last one's.
+static int begin_parts(VkCommandBuffer commands) {
+  if (pipeline_before) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_before);
+  return pipeline_before != VK_NULL_HANDLE;
+}
+static int next_part(VkCommandBuffer commands, int part) {
+  if (part) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_set);
+  return part - 1;
+}
 static void flush_run(void) {
   if (!run.open) return;
   run.open = 0;
@@ -138,7 +147,9 @@ static void flush_run(void) {
     vkCmdBindIndexBuffer(commands, vk.frame->indices.buffer, 0, VK_INDEX_TYPE_UINT16);
     index_buffer_bound = vk.frame->indices.buffer;
   }
-  vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
+  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
+    vkCmdDrawIndexed(commands, run.indices, 1, (uint32_t)(run.index_at / sizeof(uint16_t)), run.first, 0);
+  }
 }
 // Space in one of this frame's rings, which grows when it's full. -1 once it can't.
 static VkDeviceSize take_room(Ring *ring, VkDeviceSize bytes, VkDeviceSize alignment) {
@@ -1116,11 +1127,20 @@ static int place_constants(VkCommandBuffer commands) {
   return 1;
 }
 
-static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) {
-  if (pipeline == pipeline_set) return;
+static void set_pipelines(VkCommandBuffer commands, VkPipeline before, VkPipeline pipeline) {
+  if (pipeline == pipeline_set && before == pipeline_before) return;
   flush_run();
-  vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+  if (pipeline != pipeline_set) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   pipeline_set = pipeline;
+  pipeline_before = before;
+}
+static void set_pipeline(VkCommandBuffer commands, VkPipeline pipeline) { set_pipelines(commands, VK_NULL_HANDLE, pipeline); }
+static void set_draw_pipeline(VkCommandBuffer commands, int shadow) {
+  enum { CONSTANT_ALPHA = 0x42 };
+  GxRenderState parts[2];
+  const int count = vk_state_parts(&state_in_use, gx.bp[CONSTANT_ALPHA] & 255, parts);
+  VkPipeline before = count > 1 ? vk_pipeline_find(shader_in_use, &parts[0], shadow) : VK_NULL_HANDLE;
+  set_pipelines(commands, before, vk_pipeline_find(shader_in_use, &parts[count - 1], shadow));
 }
 
 static void set_viewport_and_scissor(VkCommandBuffer commands, const VkViewport *viewport_now, const VkRect2D *scissor_now) {
@@ -1476,7 +1496,7 @@ static void draw(int primitive, int count) {
   begin_pass(&area);
   next_work_uses_depth = next_work_covers = 0;
   if (state_in_use.depth_test_on || state_in_use.depth_write) depth_touched(depth_use.number);
-  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 0));
+  set_draw_pipeline(commands, 0);
   set_viewport_and_scissor(commands, &viewport_wanted, &area);
   bind_maps(commands);
   if (box.set && !box.bound) {
@@ -1503,18 +1523,20 @@ static void draw(int primitive, int count) {
 static void record_shape(VkCommandBuffer commands, int primitive, int32_t first, int count) {
   flush_run();
   if (primitive == PRIM_TRIANGLES) {
-    vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
+    for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) vkCmdDraw(commands, (uint32_t)count, 1, (uint32_t)first, 0);
     return;
   }
   if (index_buffer_bound != shape_indices.buffer) {
     vkCmdBindIndexBuffer(commands, shape_indices.buffer, 0, VK_INDEX_TYPE_UINT16);
     index_buffer_bound = shape_indices.buffer;
   }
-  if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
-    uint32_t triangles = (uint32_t)(count - 2);
-    vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
-  } else {
-    vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
+  for (int part = begin_parts(commands); part >= 0; part = next_part(commands, part)) {
+    if (primitive == PRIM_STRIP || primitive == PRIM_FAN) {
+      uint32_t triangles = (uint32_t)(count - 2);
+      vkCmdDrawIndexed(commands, triangles * INDICES_PER_TRIANGLE, 1, primitive == PRIM_STRIP ? FIRST_STRIP_INDEX : FIRST_FAN_INDEX, first, 0);
+    } else {
+      vkCmdDrawIndexed(commands, (uint32_t)(count / VERTICES_PER_QUAD) * INDICES_PER_QUAD, 1, FIRST_QUAD_INDEX, first, 0);
+    }
   }
 }
 
@@ -2787,7 +2809,7 @@ static int closeup_draw(int primitive, int count) {
   VkViewport seen = {viewport_given.x * times, (viewport_given.y + viewport_given.height) * times, viewport_given.width * times, -viewport_given.height * times,
                      viewport_given.depth_near, viewport_given.depth_far};
   VkRect2D whole = {{0, 0}, {(uint32_t)closeup.size, (uint32_t)closeup.size}};
-  set_pipeline(commands, vk_pipeline_find(shader_in_use, &state_in_use, 1));
+  set_draw_pipeline(commands, 1);
   set_viewport_and_scissor(commands, &seen, &whole);
   bind_maps(commands);
   if (box.set && !box.bound) {

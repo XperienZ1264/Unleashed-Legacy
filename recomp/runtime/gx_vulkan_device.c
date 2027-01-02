@@ -203,11 +203,11 @@ void vk_create_device(void) {
   }
   VkPhysicalDeviceFeatures available, wanted = {0};
   vkGetPhysicalDeviceFeatures(vk.physical, &available);
-  // Blending reads a second shader output. Without it, a constant output alpha also
-  // changes the blend, which only a few effects use.
+  // Blending reads a second shader output. Without it, see vk_state_parts.
   wanted.dualSrcBlend = available.dualSrcBlend;
   vk.dual_source = available.dualSrcBlend == VK_TRUE;
-  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so constant alpha will blend slightly wrong\n");
+  if (!vk.dual_source) fprintf(stderr, "vulkan: no dual-source blending, so what blends by one alpha and stores another is drawn in two parts\n");
+  gx_one_output = !vk.dual_source;
   // The bounding box: each pixel drawn widens it, from the shader.
   wanted.fragmentStoresAndAtomics = available.fragmentStoresAndAtomics;
   vk.bounding_box = available.fragmentStoresAndAtomics == VK_TRUE;

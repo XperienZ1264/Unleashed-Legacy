@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 CLANG = "C:/msys64/clang64/bin/clang.exe"
 CSC = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 # Nothing that comes out of a disc may be in a release.
@@ -111,6 +111,9 @@ def main():
             f"/out:{app / 'UnleashedLegacy.exe'}", *sorted((HERE / "launcher").glob("*.cs")))
         for name in ("LEEME.txt", "README.txt"):
             (app / name).write_text((HERE / "docs" / name).read_text(encoding="utf-8"), encoding="utf-8-sig", newline="\r\n")
+        (app / "kit/textures").mkdir()
+        for path in (HERE / "docs/textures").iterdir():  # what the installed game's "Textures" folder starts with
+            (app / "kit/textures" / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig" if path.suffix == ".txt" else "utf-8", newline="\r\n")
         shutil.copy2(HERE / "docs/programs.txt", app / "kit/licenses/programs.txt")
         (app / "LICENSE.txt").write_bytes((ROOT / "LICENSE").read_bytes())
         shutil.copy2(ROOT / "CREDITS.md", app / "CREDITS.md")

@@ -116,6 +116,19 @@ static uint32_t cache_slot(uint32_t address, uint32_t image, uint32_t palette, u
   return first;
 }
 
+// A texture pack's pictures are large: the card lets go of the ones not drawn for some seconds. Drawn again, they are sent again.
+static void let_go_of_pack(void) {
+  enum { UNSEEN = 900, EVERY = 64 };
+  static const uint8_t nothing[4];
+  if (frames % EVERY) return;
+  for (uint32_t i = 0; i < CACHE_SLOTS; i++) {
+    CacheEntry *entry = &cache[i];
+    if (entry->own_levels >= 0 || !entry->texture || frames + 1 - entry->checked_frame < UNSEEN) continue;
+    gx_backend->texture_upload(entry->texture, 1, 1, 1, nothing);
+    entry->own_levels = 0, entry->checked_frame = 0, entry->memo = (TextureMemo){.key = ~0ull};
+  }
+}
+
 static void report_unsupported_sampling(int map, uint32_t mode) {
   if ((mode >> MODE_LEVEL_CLAMP_BIT) & 1) debug_unsupported("gx.0x84_0x87_0xa4_0xa7_texture_mode_1", "texture level of detail clamp bit", (uint32_t)map);
   if ((gx.bp[map < 4 ? BP_TEXTURE_CACHE_LOW + map : BP_TEXTURE_CACHE_HIGH + map - 4] >> CACHE_MANAGED_BIT) & 1) debug_unsupported("vtx.tmem_preload", "texture preloaded to texture memory", (uint32_t)map);
@@ -138,7 +151,11 @@ static void use_texture(int map, GxTexture *texture, int has_levels, int own_lev
   // 1 and 2 allow 2 and 4 samples along a slope, as Dolphin's samplers do. 3 means none.
   uint32_t anisotropy = (mode >> MODE_ANISOTROPY_SHIFT) & 3;
   sampling.anisotropy = anisotropy == 3 ? 0 : (uint8_t)anisotropy;
-  if (own_levels) {
+  if (own_levels < 0) {  // A pack's picture: blended between its levels, whether or not the game asked for any.
+    sampling.magnify_linear = sampling.minify_linear = 1;
+    sampling.mip_mode = GX_MIP_LINEAR;
+    sampling.max_level = (uint8_t)((-own_levels - 1) * 16);
+  } else if (own_levels) {
     // The nearest level, not a blend of two, which is softer.
     sampling.magnify_linear = sampling.minify_linear = 1;
     sampling.mip_mode = GX_MIP_NEAREST;
@@ -694,7 +711,9 @@ void gx_present(void) {
   gx_efb_shown();  // A backend may hold the picture's pixels apart until it's shown.
   gx_copy_frame_shown();
   watch_next_frame();
-  if (++frames <= 3 || frames % 300 == 0) {
+  const int told = ++frames <= 3 || frames % 300 == 0;
+  let_go_of_pack();
+  if (told) {
     fprintf(stderr, "frame %u: %u writes caught watching memory, list draws %u reused and %u decoded\n", frames, watch_faults(), gx_list_draws_reused, gx_list_draws_decoded);
   }
   log_frame_rate();

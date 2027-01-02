@@ -3,6 +3,7 @@
 #include <pthread.h>
 
 #include "pad_icons.h"
+#include "texture_pack.h"
 #include "video_menu.h"
 
 // How finely shadows are drawn, by its step in the menu: 0 for the Wii's way, then 512 to 8192.
@@ -42,6 +43,8 @@ typedef struct {
   int format, smooth, sharpness, brightness, contrast, saturation, lines;  // In tenths; brightness, contrast and saturation leave it as it is at 10.
   int textures;                            // The least anisotropic filtering, as a power of two: 0 leaves the game's.
   int counter;
+  char pack[TEXTURE_PACKS_ROOM];           // The texture packs chosen, the first before the rest, as texture_pack_choose takes them. Kept while they are off.
+  int pack_on;
   int modern_sonic;                        // SONIC_ORIGINAL, SONIC_MODERN or SONIC_SUPER (video_menu.h); kept in boost-moderno.ini.
   int werehog;                             // WEREHOG_ORIGINAL or WEREHOG_MODERN (video_menu.h).
   int japanese_voices, no_subtitles;
@@ -50,6 +53,7 @@ extern OptionsState options_state;
 extern pthread_mutex_t options_lock;       // Held to change it. The menu holds it as it runs.
 
 void options_save(void);
+void options_pack_changed(void);          // `pack` or `pack_on` is another.
 void options_modern_set(int on);
 void options_preset_set(int preset);     // Puts one of the ready-made graphics into effect.
 void options_icons_picked(void);           // The player chose the controller in the menu: it isn't changed for him.

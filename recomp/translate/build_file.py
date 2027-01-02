@@ -53,9 +53,9 @@ VULKAN_LINK_FLAGS += f" -l{SHADERC}"
 # For each platform, what it always links, and what each backend adds. Every platform
 # draws at twice the Wii's size unless WII_RECOMP_SCALE asks otherwise (gx.h).
 PLATFORMS = {
-    "darwin": {"system": "-framework AudioToolbox -framework IOKit -framework CoreFoundation -lobjc", "opengl": "-framework OpenGL", "vulkan": VULKAN_LINK_FLAGS, "default": ["vulkan", "opengl"]},
-    "linux": {"system": "-lasound", "opengl": "-lGL", "vulkan": VULKAN_LINK_FLAGS, "default": ["vulkan"]},
-    "win32": {"system": "-lws2_32 -lwinmm -lgdi32", "opengl": "-lopengl32", "vulkan": "-lvulkan-1.dll -lshaderc_shared", "default": ["vulkan"]},
+    "darwin": {"system": "-lz -framework AudioToolbox -framework IOKit -framework CoreFoundation -lobjc", "opengl": "-framework OpenGL", "vulkan": VULKAN_LINK_FLAGS, "default": ["vulkan", "opengl"]},
+    "linux": {"system": "-lasound -lz", "opengl": "-lGL", "vulkan": VULKAN_LINK_FLAGS, "default": ["vulkan"]},
+    "win32": {"system": "-lws2_32 -lwinmm -lgdi32 -l:libz.a", "opengl": "-lopengl32", "vulkan": "-lvulkan-1.dll -lshaderc_shared", "default": ["vulkan"]},
 }
 if WINDOWS:
     COMMON_LINK_FLAGS = "-lglfw3 -lm -lpthread"

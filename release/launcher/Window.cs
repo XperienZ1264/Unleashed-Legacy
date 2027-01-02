@@ -21,8 +21,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Unleashed Legacy")]
 [assembly: AssemblyProduct("Unleashed Legacy")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyFileVersion("1.6.0.0")]
 
 // The planet beside the text: day on one side and night on the other, broken in pieces.
 sealed class Planet

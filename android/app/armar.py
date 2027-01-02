@@ -24,7 +24,7 @@ for s in sorted((R/'runtime').glob('*.c'))+sorted((A/'port').glob('*.c')):
 for d in sorted((R/'runtime/data').glob('*.bin')):
     y=f'data_{d.stem}'; L+=[f'build obj/{y}.c: embed ../runtime/data/{d.name}',f'  symbol = {y}',f'build obj/{y}.o: cc obj/{y}.c',f'  cflags = {base}']; o.append(f'obj/{y}.o')
 ord_=[A/'shaderc/obj/local/arm64-v8a'/f'lib{n}.a' for n in 'shaderc shaderc_util glslang HLSL OGLCompiler OSDependent SPIRV SPIRV-Tools-opt SPIRV-Tools'.split()]
-L+=['build libmain.so: link '+' '.join(o),f"  l = -L{(A/'sdl/lib').as_posix()} -lSDL3 {' '.join(x.as_posix() for x in ord_)} -lvulkan -landroid -llog -lm -ldl -Wl,-soname,libmain.so -Wl,--no-undefined -Wl,--start-group -lc++_static -lc++abi -Wl,--end-group"]
+L+=['build libmain.so: link '+' '.join(o),f"  l = -L{(A/'sdl/lib').as_posix()} -lSDL3 {' '.join(x.as_posix() for x in ord_)} -lvulkan -landroid -llog -lz -lm -ldl -Wl,-soname,libmain.so -Wl,--no-undefined -Wl,--start-group -lc++_static -lc++abi -Wl,--end-group"]
 L+=['build libtitle.so: link '+' '.join(t),'  l = ../consola/libmain.so -Wl,-soname,libtitle.so -lm']
 L+=['build consola: phony libmain.so','build juego: phony libtitle.so']
 (B/'build.ninja').write_text('\n'.join(L)+'\n'); print(len(o),'consola',len(t),'juego')

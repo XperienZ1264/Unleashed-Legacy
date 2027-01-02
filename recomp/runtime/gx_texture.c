@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "texture_pack.h"
 #include "boost_bar.h"
 #include "cpu.h"
 #include "footer_words.h"
@@ -225,6 +226,13 @@ uint64_t gx_palette_identity(uint32_t image, uint32_t palette) {
   return identity;
 }
 
+// A picture out of a file, with its colors beside it if it has a palette (texture_dump.c).
+uint32_t gx_decode_picture(const uint8_t *data, const uint8_t *palette, int palette_format, int format, uint32_t width, uint32_t height, uint8_t *out) {
+  if (out && palette) memcpy(palette_memory, palette, format == FORMAT_C4 ? 32 : 512);
+  if (out) decode(data, format, width, height, 0, palette_format, out);
+  return image_bytes(format, width, height);
+}
+
 DecodedTexture gx_decode_texture(int map, TextureMemo *memo) {
   DecodedTexture texture = {0};
   uint32_t image = gx.bp[(map < 4 ? BP_IMAGE_LOW + map : BP_IMAGE_HIGH + map - 4)];
@@ -251,6 +259,8 @@ DecodedTexture gx_decode_texture(int map, TextureMemo *memo) {
   identity ^= gx_palette_identity(image, palette);
   // Button pictures the console paints over change with the controller's (pad_icons.c).
   identity ^= pad_icons_key(address << 5) ^ boost_bar_key(address << 5) ^ save_icons_key(address << 5) ^ sharp_menus_key(address << 5) ^ sharp_letters_key(address << 5);
+  const uint64_t shown = identity;
+  identity ^= texture_pack_key(shown);
   if (memo && memo->key == identity) return texture;
   if (memo) memo->key = identity;
   if (pixel_count * RGBA_BYTES > pixels_size) {
@@ -267,6 +277,7 @@ DecodedTexture gx_decode_texture(int map, TextureMemo *memo) {
     out += level_width * level_height * RGBA_BYTES;
   }
   uint8_t *picture = pixels;
+  int pack_levels = 0;
   footer_words_see(address << 5, first_level, image_bytes(format, width, height));
   sharp_menus_see(address << 5, first_level, image_bytes(format, width, height), width, height);
   uint32_t own = (uint32_t)pad_icons_dress(address << 5, format, first_level, image_bytes(format, width, height), &picture, &width, &height);
@@ -275,10 +286,14 @@ DecodedTexture gx_decode_texture(int map, TextureMemo *memo) {
       save_icons_dress(address << 5, format, first_level, image_bytes(format, width, height), &picture, &width, &height)) levels = 1;
   else if (sharp_letters_dress(address << 5, format, &picture, &width, &height)) levels = own = 1;
   else if (sharp_menus_dress(address << 5, first_level, image_bytes(format, width, height), &picture, &width, &height)) levels = own = 1;
+  else {
+    int pack = texture_pack_dress(shown, first_level, image_bytes(format, width, height), palette_memory + palette_offset, format, (int)levels, &picture, &width, &height);
+    if (pack) levels = (uint32_t)pack, pack_levels = pack;
+  }
   texture.width = width;
   texture.height = height;
   texture.levels = levels;
-  texture.own_levels = (int)own;
+  texture.own_levels = pack_levels ? -pack_levels : (int)own;
   texture.rgba = picture;
   return texture;
 }

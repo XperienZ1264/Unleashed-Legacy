@@ -125,6 +125,8 @@ void gx_xf_note(uint32_t address, uint32_t count);
 // Decodes the texture a map points at, or returns 0 if it has none, or if it is what the
 // memo says it was.
 DecodedTexture gx_decode_texture(int map, TextureMemo *memo);
+// Decodes a picture that isn't the chip's own, at 4 bytes a pixel, and returns how many it has in a file; without `out`, only that.
+uint32_t gx_decode_picture(const uint8_t *data, const uint8_t *palette, int palette_format, int format, uint32_t width, uint32_t height, uint8_t *out);
 uint64_t gx_palette_identity(uint32_t image, uint32_t palette);  // Which colors a paletted image has now; 0 for others.
 void gx_palette_peek(uint32_t slot, uint16_t *out, int count);  // A palette's first entries, for the draw inspector.
 void gx_load_palette(void);

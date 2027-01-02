@@ -13,6 +13,7 @@
 #include "mouse_pointer.h"
 #include "pad_icons.h"
 #include "pad_ps2.h"
+#include "video_menu.h"
 
 enum { STICK_NONE, STICK_UP, STICK_DOWN, STICK_LEFT, STICK_RIGHT, STICKS };
 #define MOUSE_LEFT (KEY_MAP_MOUSE + GLFW_MOUSE_BUTTON_LEFT)
@@ -52,6 +53,10 @@ static const struct { const char *name; uint32_t button; int stick, usual[KEY_MA
   [ACTION_SELECT] = {"select", BUTTON_MINUS, 0, {0, 0, GLFW_KEY_MINUS}},
   [ACTION_EXTRA_ONE] = {"extra_1", BUTTON_ONE, 0, {0, 0, GLFW_KEY_1}},
   [ACTION_EXTRA_TWO] = {"extra_2", BUTTON_TWO, 0, {0, 0, GLFW_KEY_2}},
+  // The console's own, which presses nothing: the texture pack on or off. It's the same key everywhere.
+#ifndef __ANDROID__
+  [ACTION_PACK] = {"pack_de_texturas", 0, 0, {GLFW_KEY_F9, GLFW_KEY_F9, GLFW_KEY_F9}},
+#endif
 };
 static const char *const characters[KEY_MAP_CHARACTERS] = {"sonic", "werehog", "menus"};
 
@@ -149,9 +154,19 @@ static void press(int place) {
   input_key_sticks(0, tilt);
 }
 
-static void bind_locked(int character, KeyAction action, int code) {
+static void bind_one(int character, KeyAction action, int code) {
   for (int a = 0; a < ACTIONS; a++) if (a != (int)action && actions[a].usual[character] && bound[character][a] == code) bound[character][a] = bound[character][action];
   bound[character][action] = code;
+}
+static void bind_locked(int character, KeyAction action, int code) {
+  bind_one(character, action, code);
+  // The pack's is the same for all, and never the menus' pointer's.
+  int pack = bound[character][ACTION_PACK];
+  if (pack == MOUSE_LEFT || pack == MOUSE_RIGHT) {
+    pack = code == GLFW_KEY_F9 ? GLFW_KEY_F10 : GLFW_KEY_F9;
+    for (int c = 0; c < KEY_MAP_CHARACTERS; c++) bound[c][ACTION_PACK] = 0;
+  }
+  for (int c = 0; c < KEY_MAP_CHARACTERS; c++) if (bound[c][ACTION_PACK] != pack) bind_one(c, ACTION_PACK, pack);
   atomic_fetch_add(&serial, 1);
 }
 
@@ -172,7 +187,7 @@ int key_map_key(int code, int down) {
   int at = 0;
   while (at < held_count && held[at].code != code) at++;
   if (listen.on && down) {
-    if (listen.character == KEY_MAP_MENUS && (code == MOUSE_LEFT || code == MOUSE_RIGHT)) {
+    if ((listen.character == KEY_MAP_MENUS || listen.action == ACTION_PACK) && (code == MOUSE_LEFT || code == MOUSE_RIGHT)) {
       // They are the menus' pointer's: another is waited for.
       pthread_mutex_unlock(&lock);
       return 1;
@@ -188,6 +203,11 @@ int key_map_key(int code, int down) {
   if (taken == code) {
     if (!down) taken = 0;
     pthread_mutex_unlock(&lock);
+    return 1;
+  }
+  if (down && at == held_count && code == bound[character_at(place)][ACTION_PACK]) {
+    pthread_mutex_unlock(&lock);  // First, as the options hold theirs while they ask for the keys.
+    video_settings_pack_toggle();
     return 1;
   }
   if (!down && at < held_count) {
@@ -263,6 +283,7 @@ void key_map_bind(int character, KeyAction action, int code) {
 void key_map_defaults(int character) {
   pthread_mutex_lock(&lock);
   for (int a = 0; a < ACTIONS; a++) bound[character][a] = actions[a].usual[character];
+  for (int c = 0; c < KEY_MAP_CHARACTERS; c++) bind_one(c, ACTION_PACK, actions[ACTION_PACK].usual[c]);
   atomic_fetch_add(&serial, 1);
   pthread_mutex_unlock(&lock);
 }

@@ -31,7 +31,7 @@ static uint32_t find_file(uint32_t table, uint32_t from, uint32_t to, const char
 }
 
 // Nintendo's LZ11.
-static uint8_t *unpack(const uint8_t *in, uint32_t size, uint32_t *bytes) {
+uint8_t *disc_unpack(const uint8_t *in, uint32_t size, uint32_t *bytes) {
   if (size < 8 || in[0] != 0x11) return 0;
   uint32_t at = 4, count = disc_little(in) >> 8, done = 0;
   if (!count) count = disc_little(in + 4), at = 8;
@@ -80,7 +80,7 @@ static uint32_t place_of(const char *path, uint64_t *offset) {
 static uint8_t *read_unpacked(uint64_t offset, uint32_t size, uint32_t *bytes) {
   uint8_t *packed = size && size < MOST_BYTES ? malloc(size) : 0, *all = 0;
   *bytes = 0;
-  if (packed && drive_read(offset, size, packed)) all = unpack(packed, size, bytes);
+  if (packed && drive_read(offset, size, packed)) all = disc_unpack(packed, size, bytes);
   free(packed);
   return all;
 }

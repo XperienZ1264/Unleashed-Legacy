@@ -1,0 +1,89 @@
+PACKS DE TEXTURAS - UNLEASHED LEGACY
+
+USAR UN PACK
+1. Pon el pack en esta carpeta ("Textures"): un .zip, un .rar o una carpeta con las texturas.
+2. En el juego: Opciones > Vídeo > Pack de texturas, y pulsa Seleccionar. Sale la lista de packs.
+3. Seleccionar pone o quita un pack. Puedes usar hasta 16 a la vez.
+4. Izquierda y derecha suben o bajan el pack en la lista. Si dos cambian la misma textura, se ve la
+   del que está más arriba; lo que ese no cambia, lo pone el siguiente.
+5. F9 los activa o desactiva todos mientras juegas. La tecla se cambia en Opciones > Controles >
+   teclado.
+
+
+HACER UN PACK
+1. Abre "Extraer texturas originales.cmd". Saca unas 9.000 texturas de tu propio juego, en PNG, a
+   la carpeta "_Originales" (unos 200 MB, menos de un minuto en la mayoría de las computadoras).
+2. Copia las que quieras cambiar a otra carpeta dentro de "Textures", por ejemplo "Mi pack".
+   No edites las de "_Originales": así siempre tienes con qué comparar.
+3. Edita las copias y guárdalas en PNG CON EL MISMO NOMBRE. Puedes ponerlas en subcarpetas.
+4. En el juego, pon "Mi pack". Si cambias una textura con el juego abierto, quita el pack y vuelve
+   a ponerlo para que la lea otra vez.
+5. Para compartirlo, comprime la carpeta en .zip. Solo las texturas que hiciste tú: las
+   originales son de SEGA y no se pueden repartir.
+
+
+EL NOMBRE DEL ARCHIVO
+El nombre tiene dos partes:
+
+   barricade__tex1_256x256_m_0123456789abcdef_14.png
+
+- "barricade" es el nombre que le puso SEGA. Está para que sepas qué es: puedes cambiarlo o quitarlo.
+- Desde "tex1_" en adelante es lo que le dice al juego qué textura cambiar. Si lo tocas, no funciona.
+
+   tex1_256x256_m_0123456789abcdef_14.png
+        |       | |                |
+        |       | |                formato de la textura en la Wii
+        |       | código sacado de la imagen original
+        |       tiene versiones más chicas para verse de lejos (no siempre está)
+        tamaño ORIGINAL: no lo cambies aunque tu imagen sea más grande
+
+Las que terminan en _8 o _9 llevan dos códigos: el segundo es el de sus colores. Si la misma
+imagen aparece con varios juegos de colores, puedes poner $ en lugar del segundo código y tu
+textura vale para todos.
+Desde "tex1_" son los mismos nombres que usa el emulador Dolphin; para usarlas ahí, quita lo de antes.
+
+
+REGLAS PARA QUE SE VEA BIEN
+- Formato: PNG normal, de 8 o 16 bits. Ni DDS, ni JPG, ni PNG entrelazado.
+- Tamaño: el original multiplicado por 2, 4 u 8 (256x256 > 1024x1024). Mantén la proporción.
+  Lo más grande que se acepta es 4096 por lado, y de ese tamaño puede usarse a la mitad.
+  Por 4 es un buen punto medio. Cuanto más grande, más memoria de video usa.
+- Transparencia: si la original la tiene (hojas, rejas, brillos), la tuya también, con la misma
+  forma. Debajo de lo transparente deja un color parecido al del borde, no blanco ni negro.
+- No muevas los dibujos de lugar: el juego los pega sobre el modelo por su posición.
+- El suelo y las paredes se repiten: los bordes opuestos tienen que empalmar.
+- Las texturas en gris (terminan en _2) las colorea el juego: déjalas en gris.
+- No hagas versiones chicas ("_mip1", "_mip2"): el juego las crea solo.
+- Las carpetas de dentro del pack son para tu orden; el juego las revisa todas.
+- Las carpetas de "Textures" que empiezan con _ no aparecen en el menú.
+
+
+DÓNDE ESTÁ CADA COSA EN "_Originales"
+Niveles\(país)\(nivel)          Lo que es solo de ese nivel: Apotos\Día 1, Apotos\Noche 1, los templos, los jefes...
+Niveles\(país)\En varios niveles  Lo que se repite en ese país. Aquí está la mayor parte de su escenario.
+Niveles\En varios países        Lo que sale en todo el juego: anillos, resortes, enemigos, explosiones...
+   Dentro de cada una: Escenario, Objetos, Enemigos, Efectos, Avisos y Marcadores.
+Personajes                      Sonic, Werehog, Super Sonic, Chip, el Tornado y la gente
+Marcadores                      Lo que se ve encima del juego: vida, anillos, resultados, botones
+Ciudades                        Fondos de las ciudades y de las charlas
+Mapa del mundo, Menús, Galería, Objetos para coleccionar, Créditos
+Textos                          Las letras de cada idioma. Son hojas de letras sueltas, no frases.
+Otros                           Pruebas y restos que el juego casi no usa
+
+"Lista de texturas.csv" se abre con Excel y dice, de cada textura, su nombre, su tamaño, su carpeta
+y en qué niveles aparece. Sirve para buscar: por ejemplo, "ring" encuentra los anillos.
+
+Los nombres de SEGA llevan pistas:
+   myk Apotos, afr Mazuri, sn o snw Holoska, eu Spagonia, chn Chun-nan, pet Shamar, sea Adabat,
+   egb Eggmanland, ent templos, ch personaje, en enemigo, bs o em_boss jefe, ef efecto, cp marcador.
+   Al final: dif o col, el color; ref, env o emv, el reflejo; spe o spc, el brillo; glow o add, la luz.
+
+
+SI ALGO NO SE VE
+- "Este pack no tiene texturas que el juego pueda usar": revisa los nombres y que sean PNG.
+- No se ve una textura tuya: mira que otro pack que también la cambie no esté más arriba.
+- Cambian unas y otras no: esas las dice el registro más nuevo de la carpeta "logs", con su nombre.
+- Los menús de las partidas modernas los dibuja el port: un pack no los cambia.
+- "Este archivo no se puede abrir": los .rar con contraseña, dañados o partidos en varios no
+  sirven. Hazlo en .zip.
+- Un .rar tarda más la primera vez, porque se descomprime. El .zip es la mejor opción.

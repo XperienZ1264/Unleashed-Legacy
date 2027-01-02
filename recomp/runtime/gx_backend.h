@@ -42,6 +42,10 @@ typedef struct {
   uint8_t cull;
 } GxRenderState;
 
+// Set where a shader has one output alone, as on many phones. Its alpha can't both blend and be
+// stored, so a draw that needs two is made in two parts (vk_state_parts).
+extern int gx_one_output;
+
 // Depth runs from depth_near, for the chip's z of -w, to depth_far, for 0, within 0 to 1.
 typedef struct { float x, y, width, height, depth_near, depth_far; } GxViewport;
 typedef struct { int x, y, width, height; } GxRectangle;

@@ -824,7 +824,7 @@ void gx_tev_write_shader(const TevKey *key, int bounding_box, ShaderText *text) 
   }
   // Blending reads the stages' alpha, kept apart from the alpha that gets stored.
   gx_text_add(text, "  blend_alpha = result;\n");
-  if (key->constant_alpha) gx_text_add(text, "  result.a = alpha_settings.z;\n");
+  if (key->constant_alpha) gx_text_add(text, gx_one_output ? "  if (blends_by_alpha == 0) result.a = alpha_settings.z;\n" : "  result.a = alpha_settings.z;\n");
   if (key->depth_mode) add_depth(text, key);
   if (key->fog_type) add_fog(text, key);
   // After fog, and leaving a constant output alpha alone, as in Dolphin.

@@ -23,6 +23,7 @@
 #include "save_select.h"
 #include "title_menu.h"
 #include "savestate.h"
+#include "texture_pack.h"
 #include "timeline.h"
 #include "video_menu.h"
 #include "window_options.h"
@@ -176,7 +177,7 @@ void video_settings_load(void) {
   settings.vsync = !(present && (!strcmp(present, "immediate") || !strcmp(present, "mailbox")));
   FILE *file = fopen(settings_path(), "r");
   if (file) {
-    char line[256];
+    static char line[TEXTURE_PACKS_ROOM + 64];
     int own_read = 0;
     while (fgets(line, sizeof line, file)) {
       int value;
@@ -209,6 +210,8 @@ void video_settings_load(void) {
       else if (sscanf(line, "musica_de_combate = %d", &value) == 1) settings.battle_music = value != 0;
       else if (sscanf(line, "qte_de_ps2 = %d", &value) == 1) settings.quick_ps2 = value != 0;
       else if (sscanf(line, "cinematicas_mejoradas = %d", &value) == 1) settings.films = value != 0;
+      else if (!strncmp(line, "pack_de_texturas = ", 19)) snprintf(settings.pack, sizeof settings.pack, "%.*s", (int)strcspn(line + 19, "\r\n"), line + 19);
+      else if (sscanf(line, "pack_de_texturas_activo = %d", &value) == 1) settings.pack_on = value != 0;
       else if (!strncmp(line, "selector_partidas = ", 20)) save_select_original = !strncmp(line + 20, "original", 8);
       else if (sscanf(line, "werehog_moderno = %d", &value) == 1) settings.werehog = value ? WEREHOG_MODERN : WEREHOG_ORIGINAL;
       else if (sscanf(line, "werehog_360test = %d", &value) == 1) werehog_360test = value != 0;
@@ -235,6 +238,7 @@ void video_settings_load(void) {
     if (!own_read) settings.preset = PRESET_CUSTOM;  // Without the player's own there would be nothing to go back to.
     fprintf(stderr, "video menu: settings from %s\n", settings_path());
   }
+  options_pack_changed();
   modern_load();
   audio_set_volume(settings.volume * 10);
   gx_copy_shadow_size(options_shadow_size(settings.shadows));
@@ -265,6 +269,7 @@ void options_save(void) {
   fprintf(file, "werehog_moderno = %d\ncinematicas_mejoradas = %d\n", settings.werehog, settings.films);
   fprintf(file, "auriculares_envolvente = %d\nqte_de_ps2 = %d\nmusica_de_combate = %d\n", settings.headphones, settings.quick_ps2, settings.battle_music);
   fprintf(file, "selector_partidas = %s\n", save_select_original ? "original" : "nuevo");
+  if (*settings.pack) fprintf(file, "pack_de_texturas = %s\npack_de_texturas_activo = %d\n", settings.pack, settings.pack_on);
   if (werehog_360test) fprintf(file, "werehog_360test = 1\n");
   if (settings.scale_percent) fprintf(file, "escala_de_resolucion = %d\n", settings.scale_percent);
   if (settings.monitor) fprintf(file, "pantalla = %d\n", settings.monitor);
@@ -280,6 +285,33 @@ void options_save(void) {
   }
   key_map_write(file);
   fclose(file);
+}
+
+// While it's off the pack stays in memory, if it was there, so its key brings it back at once.
+void options_pack_changed(void) {
+  if (settings.pack_on && *settings.pack) texture_pack_choose(settings.pack);
+  texture_pack_show(settings.pack_on);
+}
+
+// What the pack's key did, said for a moment in the game's language.
+static char pack_says[96];
+static uint64_t pack_said_at;
+
+void video_settings_pack_toggle(void) {
+  static const char *const on[] = {"テクスチャパック：オン", "Texture pack: on", "Pack de textures : activé", "Texturpaket: an", "Pacchetto di texture: attivo", "Pack de texturas: activado"};
+  static const char *const off[] = {"テクスチャパック：オフ", "Texture pack: off", "Pack de textures : désactivé", "Texturpaket: aus", "Pacchetto di texture: disattivo", "Pack de texturas: desactivado"};
+  static const char *const none[] = {"ビデオ設定でテクスチャパックを選んでください", "Choose a texture pack in the video options", "Choisissez un pack de textures dans les options vidéo", "Wähle ein Texturpaket in den Videooptionen", "Scegli un pacchetto di texture nelle opzioni video", "Elige un pack de texturas en las opciones de video"};
+  pthread_mutex_lock(&lock);
+  const int language = options_menu_language(), chosen = *settings.pack != 0;
+  if (chosen) settings.pack_on = !settings.pack_on, options_pack_changed(), options_save();
+  snprintf(pack_says, sizeof pack_says, "%s", (!chosen ? none : settings.pack_on ? on : off)[language]);
+  pack_said_at = host_nanoseconds();
+  pthread_mutex_unlock(&lock);
+}
+
+static const char *pack_notice(uint64_t now) {
+  enum { SAID_MS = 2200 };
+  return pack_said_at && now - pack_said_at < SAID_MS * 1000000ull ? pack_says : 0;
 }
 
 void options_icons_picked(void) { icons_chosen = 1; }
@@ -402,7 +434,7 @@ static int pictures_a_second(uint64_t now) {
 
 // A box with a line of text, its middle at x and y, in 480ths of the picture's height.
 static void notice(float x, float y, float width, float size, const char *text) {
-  UiTextStyle style = {.size = size, .bold = 1, .color = UI_RGBA(0xe8, 0xf8, 0xff, 0xff), .outline = UI_RGBA(0x00, 0x20, 0x31, 0xff), .outline_width = 1.2f,
+  UiTextStyle style = {.size = size, .bold = 1, .japanese = (uint8_t)*text >= 0xe3, .color = UI_RGBA(0xe8, 0xf8, 0xff, 0xff), .outline = UI_RGBA(0x00, 0x20, 0x31, 0xff), .outline_width = 1.2f,
                        .align = UI_ALIGN_CENTER};
   float high = size * 1.6f;
   ui_fill_box(&canvas, x - width / 2, y - high / 2, width, high, 6, UI_RGBA(0x00, 0x10, 0x18, 0xc0), UI_RGBA(0x00, 0x14, 0x1e, 0xc0));
@@ -517,7 +549,8 @@ const UiCanvas *video_menu_overlay(int width, int height, int *changed) {
   select_before = select, select_drawn = select_serial;
   if (select != 6 && loading.used) loading_over();
   // A save state's notice (savestate.c), shown for a moment.
-  const char *said = savestate_notice(now);
+  const char *said = pack_notice(now);
+  if (!said) said = savestate_notice(now);
   static char drew_said[96];
   if (strcmp(said ? said : "", drew_said)) snprintf(drew_said, sizeof drew_said, "%s", said ? said : ""), dirty = 1;
   if (dirty) {

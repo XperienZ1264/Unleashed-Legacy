@@ -1,0 +1,89 @@
+TEXTURE PACKS - UNLEASHED LEGACY
+
+USING A PACK
+1. Put the pack in this folder ("Textures"): a .zip, a .rar or a folder of textures.
+2. In the game: Options > Video > Texture Pack, and press Select. The list of packs opens.
+3. Select uses a pack or takes it out. Up to 16 can be used at once.
+4. Left and right move a pack up or down the list. When two change the same texture, the upper one's
+   is shown; what it doesn't change comes from the next one.
+5. F9 turns them all on and off as you play. Change the key in Options > Controls > keyboard.
+
+
+MAKING A PACK
+1. Open "Extract original textures.cmd". It takes some 9,000
+   textures out of your own game, as PNGs, to the folder "_Originals" (about 200 MB, less than a
+   minute on most computers).
+2. Copy the ones you want to change to another folder in "Textures", such as "My pack".
+   Don't edit the ones in "_Originals", so you always have something to compare with.
+3. Edit the copies and save them as PNGs WITH THE SAME NAME. They can be in subfolders.
+4. In the game, use "My pack". If you change a texture with the game open, take the pack out and
+   use it again to have it read anew.
+5. To share it, make a .zip of the folder. Only the textures you made: the original ones are
+   SEGA's and can't be given away.
+
+
+THE FILE'S NAME
+The name has two parts:
+
+   barricade__tex1_256x256_m_0123456789abcdef_14.png
+
+- "barricade" is the name SEGA gave it. It's there to tell you what it is: you can change it or take it out.
+- From "tex1_" on is what tells the game which texture to replace. If you change that, it won't work.
+
+   tex1_256x256_m_0123456789abcdef_14.png
+        |       | |                |
+        |       | |                the texture's format on the Wii
+        |       | a code made from the original picture
+        |       it has smaller versions, for when it's far away (not always there)
+        the ORIGINAL size: leave it even if your picture is larger
+
+Those that end in _8 or _9 have two codes: the second is that of their colors. If the same picture
+comes with several sets of colors, you can write $ in place of the second code, and your texture is
+used for all of them.
+From "tex1_" on they are the names the Dolphin emulator uses; for it, take out what comes before.
+
+
+RULES FOR IT TO LOOK RIGHT
+- Format: a plain PNG, of 8 or 16 bits. No DDS, no JPG, no interlaced PNG.
+- Size: the original times 2, 4 or 8 (256x256 > 1024x1024). Keep its proportions.
+  The largest accepted is 4096 a side, and one that large may be used at half its size.
+  Times 4 is a good middle point. The larger, the more video memory it takes.
+- Transparency: if the original has it (leaves, fences, glows), so must yours, in the same shape.
+  Under what is transparent leave a color like the edge's, not white nor black.
+- Don't move the drawings: the game puts them on the model by their place.
+- The ground and the walls repeat: opposite edges have to match.
+- The gray textures (they end in _2) get their color from the game: leave them gray.
+- Don't make smaller versions ("_mip1", "_mip2"): the game makes them itself.
+- Folders inside a pack are for your own order; the game looks through them all.
+- Folders in "Textures" whose name begins with _ aren't in the menu.
+
+
+WHERE THINGS ARE IN "_Originals"
+Stages\(country)\(stage)            What is only in that stage: Apotos\Day 1, Apotos\Night 1, temples, bosses...
+Stages\(country)\In several stages  What repeats in that country. Most of its scenery is here.
+Stages\In several countries         What is all over the game: rings, springs, enemies, explosions...
+   In each: Scenery, Objects, Enemies, Effects, Notices and Counters.
+Characters                          Sonic, the Werehog, Super Sonic, Chip, the Tornado and the people
+Counters                            What is shown over the game: life, rings, results, buttons
+Towns                               Backgrounds of the towns and of the talks
+World map, Menus, Gallery, Collectibles, Credits
+Texts                               Each language's letters. They are sheets of loose letters, not sentences.
+Others                              Tests and leftovers the game hardly uses
+
+"Texture list.csv" opens in Excel and has each texture's name, size and folder, and the stages it
+is in. It's good for searching: "ring", for one, finds the rings.
+
+SEGA's names have hints:
+   myk Apotos, afr Mazuri, sn or snw Holoska, eu Spagonia, chn Chun-nan, pet Shamar, sea Adabat,
+   egb Eggmanland, ent temples, ch character, en enemy, bs or em_boss boss, ef effect, cp counter.
+   At the end: dif or col, the color; ref, env or emv, the reflection; spe or spc, the shine; glow or add, the light.
+
+
+IF SOMETHING DOESN'T SHOW
+- "This pack has no textures the game can use": check the names, and that they are PNGs.
+- One of yours doesn't show: see that another pack that changes it too isn't above.
+- Some change and others don't: the newest file in "logs" names the ones that couldn't be read.
+- The menus of modern save files are drawn by the port: a pack doesn't change them.
+- "This file can't be opened": .rar files with a password, damaged or split in parts can't be used.
+  Make it a .zip.
+- A .rar takes longer the first time, as it's unpacked. A .zip is the better choice.

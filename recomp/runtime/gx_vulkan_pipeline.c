@@ -384,7 +384,7 @@ void vk_pipelines_start(const GxAttribute *attributes, int attribute_count, size
 // A stage already compiled, in this run or an earlier one, is found by its text's hash.
 // The hash covers the prefix too, so a change to it or to the device's features is a new stage.
 static size_t full_text(char *source, size_t size, const char *text) {
-  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\n", text);
+  size_t bytes = (size_t)snprintf(source, size, "%s%s%s", prefix, vk.dual_source ? "" : "#define GX_NO_DUAL_SOURCE\nlayout(constant_id = 0) const int blends_by_alpha = 0;\n", text);
   if (bytes >= size) {
     fprintf(stderr, "shader: text too long\n");
     exit(9);
@@ -562,6 +562,30 @@ static VkBlendFactor blend_factor(int which) {
   return factors[which];
 }
 
+// Without a second shader output, a draw that blends by its own alpha and stores a fixed one is made
+// in two parts: first the fixed alpha alone, wherever the draw lands, and then the color, which
+// leaves the alpha be. In that order because the color's part may write the depth both are tested
+// against. A fixed alpha of 0 needs one part: blending gives it, as none of the new and none of the
+// old. Sonic Unleashed draws most of its scenes this way. Returns how many parts, 1 being the state.
+int gx_one_output;
+static int blends_by_second(const GxRenderState *s) {
+  const int first = GX_FACTOR_SOURCE1_ALPHA, other = GX_FACTOR_INVERSE_SOURCE1_ALPHA;
+  return s->blend_on && s->color_write && (s->blend_source == first || s->blend_source == other || s->blend_target == first || s->blend_target == other);
+}
+int vk_state_parts(const GxRenderState *state, int stored_alpha, GxRenderState parts[2]) {
+  parts[0] = *state;
+  if (!gx_one_output || !state->alpha_write || state->blend_source_alpha != GX_FACTOR_ONE || !blends_by_second(state)) return 1;
+  if (!stored_alpha) {
+    parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
+    return 1;
+  }
+  parts[1] = *state;
+  parts[1].alpha_write = 0;
+  parts[0].blend_on = parts[0].blend_subtract = parts[0].blend_subtract_alpha = parts[0].color_write = parts[0].depth_write = 0;
+  parts[0].blend_source = parts[0].blend_target = parts[0].blend_source_alpha = parts[0].blend_target_alpha = GX_FACTOR_ZERO;
+  return 2;
+}
+
 enum { FOR_SHADOW = 0 };  // In place of a number of samples.
 
 static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
@@ -578,10 +602,15 @@ static VkPipeline build_pipeline(const PipelineKey *key, int samples) {
   uint32_t vertex_stage = stage_find(key->vertex) - 1;
   VkShaderModule vertex = stages[vertex_stage].module, fragment = stages[stage_find(key->fragment) - 1].module;
   const Layout *layout = layout_of(vertex_stage);
+  // The one output's alpha is the stages' where the color blends by it, and the fixed one elsewhere.
+  static const int32_t yes = 1;
+  static const VkSpecializationMapEntry entry = {0, 0, sizeof yes};
+  static const VkSpecializationInfo by_alpha = {1, &entry, sizeof yes, &yes};
   VkVertexInputBindingDescription binding = {0, layout->packing.stride, VK_VERTEX_INPUT_RATE_VERTEX};
   VkPipelineShaderStageCreateInfo stage_info[2] = {
     {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main"},
-    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
+    {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main",
+     .pSpecializationInfo = gx_one_output && blends_by_second(state) ? &by_alpha : 0},
   };
   VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
                                                 .vertexBindingDescriptionCount = layout->attribute_count ? 1 : 0, .pVertexBindingDescriptions = &binding,
@@ -693,7 +722,13 @@ static VkPipeline vk_pipeline_find_new(GxShader shader, const GxRenderState *sta
   return *pipeline;
 }
 
-void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) { vk_pipeline_find(shader, state, 0); }
+void vk_pipeline_prepare(GxShader shader, const GxRenderState *state) {
+  GxRenderState parts[2];
+  for (int stored = 0; stored < 2; stored++) {
+    const int count = vk_state_parts(state, stored, parts);
+    for (int i = 0; i < count; i++) vk_pipeline_find(shader, &parts[i], 0);
+  }
+}
 
 // Many pipelines at once, on as many workers as there are cores, up to 8, for the start.
 // Each is built from its key alone, and Vulkan's pipeline cache takes several threads, so
@@ -772,13 +807,22 @@ void vk_pipelines_resample(void) {
 }
 
 void vk_pipelines_prepare(int count, const GxShader *shaders_used, const GxRenderState *states) {
-  PipelineKey *keys = calloc((size_t)count + 1, sizeof *keys);
+  PipelineKey *keys = calloc((size_t)count * 3 + 1, sizeof *keys);
+  int wanted = 0;
   for (int i = 0; i < count; i++) {
-    keys[i].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
-    keys[i].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
-    keys[i].state = states[i];
+    GxRenderState parts[2];
+    // Whether the fixed alpha will be 0 isn't known yet, so both ways are made ready.
+    for (int stored = 0; stored <= gx_one_output; stored++) {
+      const int several = vk_state_parts(&states[i], stored, parts);
+      for (int k = 0; k < several; k++) {
+        keys[wanted].vertex = stages[shaders[shaders_used[i] - 1].vertex].hash;
+        keys[wanted].fragment = stages[shaders[shaders_used[i] - 1].fragment].hash;
+        keys[wanted++].state = parts[k];
+      }
+      if (several == 1 && !stored && !memcmp(&parts[0], &states[i], sizeof parts[0])) break;  // The same both ways.
+    }
   }
-  build_many(keys, count, 1);
+  build_many(keys, wanted, 1);
   free(keys);
 }
 

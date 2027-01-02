@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "audio.h"
 #include "cpu.h"
@@ -27,6 +28,7 @@
 #include "options_words.h"
 #include "save_select.h"
 #include "savestate.h"
+#include "texture_pack.h"
 #include "timeline.h"
 #include "window_options.h"
 
@@ -36,6 +38,7 @@
 // 6 Spanish), the sound's channels (0 mono, 1 stereo, 2 surround), and vibration, all of which it keeps in its save.
 enum { GAME_LANGUAGE = 0x8086f108, GAME_CHANNELS = 0x8086f10a, GAME_VIBRATION = 0x8086f10b };
 enum { TABS = 4, NO_ROW = -1 };
+enum { PAGE_KEYS = 1, PAGE_PACKS };
 // The screen is gone once the title misses calling for this long.
 static const uint64_t ALIVE_NS = 200000000ull, FADE_NS = 130000000ull, LEAVE_NS = 300000000ull, MAP_LEAVE_NS = 180000000ull, MAP_BUSY_NS = 3000000000ull, REPEAT_AFTER_NS = 380000000ull, REPEAT_NS = 90000000ull;
 
@@ -43,17 +46,21 @@ static const OptionRow tab_rows[TABS][24] = {
   {ROW_LANGUAGE, ROW_VOICES, ROW_SUBTITLES, OPTION_ROWS},
   {HEAD_PAD, ROW_VIBRATION, ROW_ICONS, ROW_QUICK, ROW_KEYS, HEAD_STYLE, ROW_SONIC, ROW_WEREHOG, OPTION_ROWS},
   {HEAD_VOLUME, ROW_MASTER, ROW_MUSIC, ROW_BATTLE, ROW_EFFECTS, HEAD_OUTPUT, ROW_CHANNELS, OPTION_ROWS},
-  {ROW_PRESET, HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
+  {ROW_PRESET,
+#ifndef __ANDROID__  // Packs are for the computer's version alone.
+   ROW_PACK,
+#endif
+   HEAD_SCREEN, ROW_WINDOW, ROW_MONITOR, ROW_ASPECT, ROW_SCALE, ROW_FULLSCREEN, ROW_VSYNC, ROW_FPS, ROW_BRIGHTNESS, HEAD_QUALITY, ROW_MSAA, ROW_ALPHA,
    ROW_SMOOTH, ROW_TEXTURES, HEAD_SHADOWS, ROW_SHADOWS, ROW_GI, HEAD_EFFECTS, ROW_BLUR, ROW_FILMS, OPTION_ROWS},
 };
 static const OptionRow extra_rows[] = {HEAD_EXTRAS, ROW_SHARPNESS, ROW_CONTRAST, ROW_SATURATION, ROW_LINES, ROW_COUNTER, ROW_RESET};
-enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 48 };
+enum { EXTRAS = sizeof extra_rows / sizeof extra_rows[0], MOST_ITEMS = 72 };
 
 typedef struct {
   uint64_t alive_at, opened_at, leaving_at;
   unsigned alive_frame;           // The game's frame at `alive_at`.
   int tab, chosen[TABS], top[TABS];
-  int keys;                       // The keyboard's own page is open, over the controls' tab.
+  int keys;                       // A page of its own is open over the tab: PAGE_KEYS, the keyboard's, or PAGE_PACKS, the texture packs'.
   int keys_chosen, keys_top, character;
   int listening;                  // 1 while it waits for a key, 2 until what was held then is let go.
   uint32_t keys_before, held;
@@ -87,9 +94,14 @@ static void ask(int what) { if (menu.asks_count < (int)(sizeof menu.asks / sizeo
 
 // The rows shown: the tab's, or on the keyboard's page whose keys, each action's and the row
 // that puts them back.
-typedef struct { OptionRow row; int action, reset; } Item;  // `row` is OPTION_ROWS for the page's own: then an action, or a character's row (-1).
+typedef struct { OptionRow row; int action, reset, pack; } Item;  // `row` is OPTION_ROWS for a page's own: then a pack (from 1), an action, or a character's row (-1).
+static int packs_count;
 static int items(Item out[MOST_ITEMS]) {
   int count = 0;
+  if (menu.keys == PAGE_PACKS) {
+    for (; count < packs_count; count++) out[count] = (Item){OPTION_ROWS, -1, 0, count + 1};
+    return count;
+  }
   if (menu.keys) {
     KeyAction actions[ACTIONS];
     int actions_count = key_map_actions(menu.character, actions);
@@ -167,14 +179,73 @@ static int row_ready(OptionRow row) {
   }
 }
 
+static void show_chosen(const Item *all, int count);
 typedef struct { char text[64]; int check, level; } Value;  // `check` is 0 or 1 for a box to tick, `level` 0 to 100 for a bar, or -1.
+
+// A pack's name without what its file ends in, and no longer than there is room for.
+static void pack_name(const char *name, char *out, size_t size) {
+  size_t length = strlen(name);
+  if (length > 4 && (!strcasecmp(name + length - 4, ".zip") || !strcasecmp(name + length - 4, ".rar"))) length -= 4;
+  const int cut = length > 44;
+  if (cut) for (length = 42; (name[length] & 0xc0) == 0x80;) length--;  // Not in the middle of a letter.
+  snprintf(out, size, "%.*s%s", (int)length, name, cut ? "..." : "");
+}
+
+// The packs: the ones in use first, in the order they go before each other, and then the rest there are.
+static char packs[TEXTURE_PACKS_MOST][TEXTURE_PACK_NAME];
+static int packs_used;
+static void find_packs(void) {
+#ifndef __ANDROID__
+  static char there[TEXTURE_PACKS_MOST][TEXTURE_PACK_NAME];
+  const int count = texture_pack_list(there, TEXTURE_PACKS_MOST);
+  packs_count = 0;
+  for (const char *from = state.pack; *from && packs_count < TEXTURE_PACKS_USED;) {
+    size_t length = strcspn(from, (char[]){TEXTURE_PACK_BETWEEN, 0});
+    if (length && length < TEXTURE_PACK_NAME) snprintf(packs[packs_count++], TEXTURE_PACK_NAME, "%.*s", (int)length, from);
+    from += length + (from[length] != 0);
+  }
+  packs_used = packs_count;
+  for (int i = 0; i < count && packs_count < TEXTURE_PACKS_MOST; i++) {
+    int used = 0;
+    for (int k = 0; k < packs_used; k++) used |= !strcmp(packs[k], there[i]);
+    if (!used) memcpy(packs[packs_count++], there[i], TEXTURE_PACK_NAME);
+  }
+#endif
+}
+
+// A press of A puts a pack in use, before all the others, or out of it. To the sides one in use
+// goes up or down a place, and the choice with it.
+static int use_pack(int at, int step) {
+  char moved[TEXTURE_PACK_NAME];
+  int to = at;
+  if (at < packs_used && step) {
+    to = at + step;
+    if (to < 0 || to >= packs_used) return 0;
+  } else if (at < packs_used) to = --packs_used;
+  else if (packs_used == TEXTURE_PACKS_USED) return 0;
+  else to = 0, packs_used++;
+  memcpy(moved, packs[at], sizeof moved);
+  if (to < at) memmove(packs[to + 1], packs[to], (size_t)(at - to) * sizeof packs[0]);
+  else memmove(packs[at], packs[at + 1], (size_t)(to - at) * sizeof packs[0]);
+  memcpy(packs[to], moved, sizeof moved);
+  size_t length = 0;
+  *state.pack = 0;
+  for (int i = 0; i < packs_used; i++) length += (size_t)snprintf(state.pack + length, sizeof state.pack - length, "%s%s", i ? (char[]){TEXTURE_PACK_BETWEEN, 0} : "", packs[i]);
+  state.pack_on = packs_used > 0;
+  options_pack_changed(), options_save();
+  Item all[MOST_ITEMS];
+  menu.keys_chosen = to;
+  show_chosen(all, items(all));
+  return 1;
+}
 
 static Value value_of(const Item *item) {
   Value v = {.check = -1, .level = -1};
   const char *plain = 0;
   if (item->row == OPTION_ROWS) {
     static const OptionSay who[KEY_MAP_CHARACTERS] = {SAY_SONIC, SAY_WEREHOG, SAY_MENUS};
-    if (item->reset) plain = "OK";
+    if (item->pack) { if (item->pack <= packs_used) snprintf(v.text, sizeof v.text, "%d", item->pack); else snprintf(v.text, sizeof v.text, "%s", say(SAY_NO)); }
+    else if (item->reset) plain = "OK";
     else if (item->action < 0) plain = say(who[menu.character]);
     else key_map_name(key_map_bound(menu.character, (KeyAction)item->action), menu.language, v.text, sizeof v.text);
     if (plain) snprintf(v.text, sizeof v.text, "%s", plain);
@@ -217,6 +288,7 @@ static Value value_of(const Item *item) {
   case ROW_ALPHA: v.check = state.samples && state.samples_alpha; break;
   case ROW_SMOOTH: v.check = state.smooth; break;
   case ROW_TEXTURES: if (state.textures) snprintf(v.text, sizeof v.text, "%dx", 1 << state.textures); else plain = say(SAY_ORIGINAL); break;
+  case ROW_PACK: if (state.pack_on && packs_used > 1) snprintf(v.text, sizeof v.text, "%d PACKS", packs_used); else if (state.pack_on && packs_used) pack_name(packs[0], v.text, sizeof v.text); else plain = say(SAY_NO); break;
   case ROW_SHADOWS: if (state.shadows) snprintf(v.text, sizeof v.text, "%d", options_shadow_size(state.shadows)); else plain = say(SAY_ORIGINAL); break;
   case ROW_GI: plain = say(state.light ? SAY_BICUBIC : SAY_BILINEAR); break;
   case ROW_BLUR: plain = say(state.blur && state.modern_sonic ? SAY_IMPROVED : SAY_ORIGINAL); break;
@@ -282,7 +354,7 @@ static int change_full_size(int step, int round) {
 // screen the resolution is how finely the game is drawn; in a window it is only the window's size.
 static int in_preset(OptionRow row) {
   if (row == ROW_WINDOW) return window_fullscreen();
-  return row >= ROW_ASPECT && row <= ROW_RESET && row != ROW_FULLSCREEN && row != ROW_VSYNC && row != ROW_COUNTER;
+  return row >= ROW_ASPECT && row <= ROW_RESET && row != ROW_PACK && row != ROW_FULLSCREEN && row != ROW_VSYNC && row != ROW_COUNTER;
 }
 
 // Changes a row by a step, left (-1) or right (+1), and puts it into effect. A press of A is a
@@ -307,7 +379,7 @@ static int change(OptionRow row, int step, int round) {
     break;
   case ROW_KEYS:
     if (!round) return 0;
-    menu.keys = 1, menu.keys_chosen = menu.keys_top = 0;
+    menu.keys = PAGE_KEYS, menu.keys_chosen = menu.keys_top = 0;
     return 1;
   case ROW_SONIC:  // The modern one can, once that is earned, change into Super Sonic.
     to = state.modern_sonic ? SONIC_ORIGINAL : save_select_super() ? SONIC_SUPER : SONIC_MODERN;
@@ -358,6 +430,16 @@ static int change(OptionRow row, int step, int round) {
   case ROW_ALPHA: state.samples_alpha = !state.samples_alpha; gx_samples_alpha = state.samples_alpha; break;
   case ROW_SMOOTH: state.smooth = !state.smooth; break;
   case ROW_TEXTURES: if (!stepped(&state.textures, step, 0, MOST_TEXTURES, round)) return 0; break;
+  case ROW_PACK:  // A press of A opens the list. To the sides they go off and on, as with their key.
+    if (round) {
+      find_packs();
+      if (!packs_count) return 0;
+      menu.keys = PAGE_PACKS, menu.keys_chosen = menu.keys_top = 0;
+      return 1;
+    }
+    if (!packs_used) return 0;
+    state.pack_on = !state.pack_on, options_pack_changed();
+    break;
   case ROW_SHADOWS: if (!stepped(&state.shadows, step, 0, MOST_SHADOWS, round)) return 0; gx_copy_shadow_size(options_shadow_size(state.shadows)); break;
   case ROW_GI: state.light = !state.light; gx_light_bicubic = state.light; break;
   case ROW_BLUR: state.blur = !state.blur; break;
@@ -374,6 +456,7 @@ static int change(OptionRow row, int step, int round) {
     state.brightness = state.contrast = state.saturation = 10;
     state.blur = state.films = gx_film_improved = 1;
     gx_copy_shadow_size(0);
+    state.pack_on = 0, options_pack_changed();
     gx_samples_wanted = 1, gx_samples_alpha = gx_light_bicubic = 0;
     break;
   default: return 0;
@@ -444,7 +527,8 @@ static void use(int step, int accept) {
   items(all);
   const Item *item = &all[*chosen()];
   int did = 0;
-  if (item->row != OPTION_ROWS) did = change(item->row, step ? step : 1, !step);
+  if (item->pack) did = use_pack(item->pack - 1, step);
+  else if (item->row != OPTION_ROWS) did = change(item->row, step ? step : 1, !step);
   else if (item->reset) { if (accept) key_map_defaults(menu.character), options_save(), did = 1; }
   else if (item->action < 0) menu.character = (menu.character + (step ? step : 1) + KEY_MAP_CHARACTERS) % KEY_MAP_CHARACTERS, did = 1;
   else if (accept) {
@@ -477,7 +561,7 @@ static int mouse_uses(int accept) {
   if (over == NO_ROW) return 1;  // On nothing: the press isn't the chosen row's.
   *chosen() = over;
   Area value = value_area(over - *top());
-  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && !all[over].reset && all[over].row != ROW_RESET)
+  if (x >= value.x - 44 && all[over].action < 0 && all[over].row != ROW_KEYS && all[over].row != ROW_PACK && !all[over].reset && all[over].row != ROW_RESET)
     use(x < value.x + value.w / 2 ? -1 : 1, 0);
   else use(0, 1);
   return 1;
@@ -769,7 +853,9 @@ static int draw(void) {
     Value value = value_of(item);
     if (on && menu.listening == 1) snprintf(value.text, sizeof value.text, "%s", say(SAY_PRESS));
     int ready = item->row == OPTION_ROWS || row_ready(item->row);
-    const char *name = item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION) : item->row != OPTION_ROWS ? row_words[item->row].name[menu.language] : item->reset ? say(SAY_KEYS_RESET) : item->action < 0 ? say(SAY_KEYS_FOR) : key_action_words[menu.language][item->action];
+    char pack[64];
+    if (item->pack) pack_name(packs[item->pack - 1], pack, sizeof pack);
+    const char *name = item->pack ? pack : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION) : item->row != OPTION_ROWS ? row_words[item->row].name[menu.language] : item->reset ? say(SAY_KEYS_RESET) : item->action < 0 ? say(SAY_KEYS_FOR) : key_action_words[menu.language][item->action];
     float room = v.x - 60 - (r.x + 20);
     if (on) {
       float w = v.x - 46 - r.x;
@@ -785,8 +871,19 @@ static int draw(void) {
     draw_figure(c, item, &value);
     Area p = right_panel();
     float y = p.y + 296;
-    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
+    const char *about = item->row == ROW_PRESET && state.preset != PRESET_CUSTOM ? say(state.preset == PRESET_WII ? SAY_PRESET_WII_ABOUT : SAY_PRESET_ULTRA_ABOUT) : item->row == ROW_WINDOW && window_fullscreen() ? say(SAY_RESOLUTION_ABOUT) : item->row != OPTION_ROWS ? row_words[item->row].about[menu.language] : item->pack ? say(SAY_PACKS_ABOUT) : menu.listening == 1 ? say(SAY_PRESS_ABOUT) : item->reset ? say(SAY_KEYS_RESET_ABOUT) : say(SAY_KEYS_ABOUT);
     y = paragraph(c, p.x + 28, y, p.w - 56, 30, WHITE, about);
+    if (item->row == ROW_PACK || item->pack) {
+      static const OptionSay what[] = {[TEXTURE_PACK_READING] = SAY_PACK_READING, [TEXTURE_PACK_READY] = SAY_PACK_COUNT, [TEXTURE_PACK_EMPTY] = SAY_PACK_EMPTY, [TEXTURE_PACK_MISSING] = SAY_PACK_MISSING, [TEXTURE_PACK_UNREADABLE] = SAY_PACK_UNREADABLE};
+      const int used = item->pack ? item->pack <= packs_used : packs_used > 0;
+      int pictures = 0;
+      TexturePackStatus status = state.pack_on && used ? texture_pack_status(item->pack ? packs[item->pack - 1] : 0, &pictures) : TEXTURE_PACK_OFF;
+      char line[160] = "";
+      if (status != TEXTURE_PACK_OFF) snprintf(line, sizeof line, say(what[status]), pictures);
+      else if (!packs_count) snprintf(line, sizeof line, "%s", say(SAY_PACK_NONE));
+      else if (used && !state.pack_on) snprintf(line, sizeof line, "%s", say(SAY_PACKS_OFF));
+      if (*line) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, status == TEXTURE_PACK_READY ? CYAN : UI_RGBA(0xff, 0xd0, 0x60, 0xff), line);
+    }
     if (item->row == ROW_MSAA && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_LATER));
     if ((item->row == ROW_SONIC || item->row == ROW_WEREHOG) && !ready) paragraph(c, p.x + 28, y + 14, p.w - 56, 30, UI_RGBA(0xff, 0xd0, 0x60, 0xff), say(SAY_SONIC_LOCKED));
   }
@@ -891,6 +988,7 @@ static void run(void) {
     menu.held = player.buttons, menu.opened_at = now, menu.leaving_at = 0, menu.keys = 0, menu.mouse_seen = 0, menu.dirty = 1, menu.drawn = 0;
     memset(menu.chosen, 0, sizeof menu.chosen), memset(menu.top, 0, sizeof menu.top);
     if (menu.listening) stop_listening();
+    find_packs();
     go_to_tab(0);
   }
   menu.alive_at = now, menu.alive_frame = gx_frame_number();
@@ -900,7 +998,7 @@ static void run(void) {
   int width, height;
   window_size_now(&width, &height);
   uint32_t looks = (uint32_t)(width * 7919 + height * 31 + window_fullscreen() * 3 + window_monitor_now() * 5 + percent_now() * 131 + state.full_height * 29 + game_byte(GAME_VIBRATION) * 17 +
-                              game_byte(GAME_CHANNELS) * 19 + state.headphones * 23) ^ (uint32_t)pad_icons_style_now() << 20 ^ (uint32_t)state.icons << 24 ^ key_map_serial() << 8;
+                              game_byte(GAME_CHANNELS) * 19 + state.headphones * 23 + (int)(texture_pack_serial() * 37)) ^ (uint32_t)pad_icons_style_now() << 20 ^ (uint32_t)state.icons << 24 ^ key_map_serial() << 8;
   if (looks != seen) seen = looks, menu.dirty = 1;
   if (!menu.leaving_at) read_player(now);
   if (menu.dirty && menu.width > 0) want_picture();

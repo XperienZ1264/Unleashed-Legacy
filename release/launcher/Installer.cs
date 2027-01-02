@@ -41,7 +41,7 @@ static class Jobs
 
 public sealed class Installer
 {
-    public const string Version = "1.5.0", GameId = "RSVE8P", TitleKey = "00010000-52535645";
+    public const string Version = "1.6.0", GameId = "RSVE8P", TitleKey = "00010000-52535645";
     // The three files that hold the game's code, as they are on the disc the port was made for.
     static readonly string[,] Known =
     {
@@ -267,6 +267,10 @@ public sealed class Installer
         Erase(kept);
         Relocate(beside, kept);
         Directory.CreateDirectory(Path.Combine(target, "saves"));
+        // For texture packs, with a guide to make them. What the player has there isn't touched.
+        string textures = Path.Combine(target, "Textures"), guides = Path.Combine(Kit, "textures");
+        Directory.CreateDirectory(textures);
+        if (Directory.Exists(guides)) foreach (string file in Directory.GetFiles(guides)) Put(file, Path.Combine(textures, Path.GetFileName(file)), true);
         string mine = System.Reflection.Assembly.GetExecutingAssembly().Location, from = Path.GetDirectoryName(mine);
         if (!Same(from, target))
         {

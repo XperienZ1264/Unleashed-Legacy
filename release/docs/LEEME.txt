@@ -1,4 +1,4 @@
-UNLEASHED LEGACY 1.5.0
+UNLEASHED LEGACY 1.6.0
 Port de PC no oficial de la versión de Wii de Sonic Unleashed
 
 INSTALAR
@@ -25,6 +25,8 @@ Si el instalador no puede leer el disco, dice por qué y lo anota en disc-error.
 JUGAR
 Al abrir UnleashedLegacy.exe en la carpeta instalada, el juego empieza directamente. Las opciones
 están dentro del juego. Funciona con mandos de Xbox, PlayStation y Nintendo, y con teclado y mouse.
+Para usar packs de texturas, ponlos en "Textures" (.zip, .rar o carpeta) y actívalos en Opciones >
+Vídeo > Pack de texturas. En esa carpeta hay una guía para hacerlos.
 Tus partidas están en "saves". Para volver a abrir el instalador:
 UnleashedLegacy.exe --install
 
